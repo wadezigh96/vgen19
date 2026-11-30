@@ -20,16 +20,17 @@
 #      the normal path.
 #   4. Fetches FRESH credential surrogates from authd at run start
 #      (scripts/fetch-surrogate.py) and passes them as GEMINI_API_KEY,
-#      TAVILY_API_KEY, OPENROUTER_API_KEY and DELPHI_API_ACCESS_KEY
-#      in the child process environment only, for that run. The real
-#      keys live in the Muse Secure Vault and are NEVER in a file or
-#      an environment variable: the runtime swaps each hsurr:
-#      surrogate for the real key on egress to the registered host.
-#      Surrogates are never echoed, never written to a file or a
-#      log, and unset after the run. A surrogate fetch failure
-#      means the cycle cannot run at all: the script exits non-zero
-#      naming the credential — except Delphi, which is skipped when
-#      VGEN19_DELPHI_STUB=true (see below).
+#      TAVILY_API_KEY, OPENROUTER_API_KEY, DELPHI_API_ACCESS_KEY and
+#      GROQ_API_KEY (when available) in the child process environment
+#      only, for that run. The real keys live in the Muse Secure Vault
+#      and are NEVER in a file or an environment variable: the runtime
+#      swaps each hsurr: surrogate for the real key on egress to the
+#      registered host. Surrogates are never echoed, never written to
+#      a file or a log, and unset after the run. A surrogate fetch
+#      failure means the cycle cannot run at all: the script exits
+#      non-zero naming the credential — except Delphi, which is
+#      skipped when VGEN19_DELPHI_STUB=true (see below), and Groq,
+#      which is skipped when unavailable (see below).
 #      Stub mode: VGEN19_DELPHI_STUB=true skips the Delphi fetch
 #      and runs the cycle without a Delphi key, so the agent falls
 #      back to the stub adapter (fixture markets, canned receipts).
@@ -140,6 +141,17 @@ if ! OPENROUTER_SURROGATE="$(python3 "$SCRIPT_DIR/fetch-surrogate.py" custom.ope
   exit 1
 fi
 
+# Groq third provider (enabled 30 Nov 2026): the cycle's second-review
+# gate (Gate 3) re-reviews a passing draft with a Groq-only client.
+# The fetch is OPTIONAL: without a key the agent skips Gate 3 and runs
+# on Gemini + OpenRouter exactly as before, so a missing or failing
+# credential must never fail the cycle.
+GROQ_SURROGATE=""
+if ! GROQ_SURROGATE="$(python3 "$SCRIPT_DIR/fetch-surrogate.py" custom.groq 2>/dev/null)"; then
+  echo "warning: Groq credential surrogate unavailable (custom.groq); Gate 3 will skip this cycle." >&2
+  GROQ_SURROGATE=""
+fi
+
 # Delphi (ticket 08): the live client needs the API key for reads
 # (X-API-Key) and evidence (Bearer). Stub mode skips the fetch: a
 # stub cycle works without it, and the agent falls back to the stub
@@ -163,6 +175,9 @@ CYCLE_ENV=(
 if [ -n "$DELPHI_SURROGATE" ]; then
   CYCLE_ENV+=("DELPHI_API_ACCESS_KEY=$DELPHI_SURROGATE")
 fi
+if [ -n "$GROQ_SURROGATE" ]; then
+  CYCLE_ENV+=("GROQ_API_KEY=$GROQ_SURROGATE")
+fi
 
 # Run the cycle under a hard 60-minute timeout: a backstop above the
 # runner's own per-cycle time budget (45 minutes by default), so a
@@ -178,7 +193,7 @@ set +e
 env "${CYCLE_ENV[@]}" "${TIMEOUT_CMD[@]}" node dist/cli.js mine --cycle "$CYCLE_ID" >"$LOG_FILE" 2>&1
 EXIT_CODE=$?
 set -e
-unset GEMINI_SURROGATE TAVILY_SURROGATE OPENROUTER_SURROGATE DELPHI_SURROGATE
+unset GEMINI_SURROGATE TAVILY_SURROGATE OPENROUTER_SURROGATE DELPHI_SURROGATE GROQ_SURROGATE
 
 # Refresh the running summary (SPEC: one report per cycle plus a
 # running summary). Best-effort: it needs no credentials and its
