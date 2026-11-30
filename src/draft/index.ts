@@ -25,6 +25,16 @@ export {
   type DraftPipelineDeps,
   type DraftPipelineResult,
   type DraftSubmitter,
+  type Gate3Outcome,
 } from "./pipeline.js";
+export {
+  GATE1_MAX_SOURCE_AGE_MS,
+  GATE1_SIMILARITY_THRESHOLD,
+  checkGate1,
+  describeGate1Reasons,
+  type Gate1FindingVerdict,
+  type Gate1Reason,
+  type Gate1Result,
+} from "./gate1.js";
 export { reviewDraft, type ReviewDraftOptions } from "./review.js";
 export { validateDraft } from "./validate.js";

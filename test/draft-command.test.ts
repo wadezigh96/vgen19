@@ -54,7 +54,7 @@ const FIXED_NOW = new Date("2026-11-20T10:00:00.000Z");
 
 function extractionReply(): string {
   return JSON.stringify({
-    findings: [{ claim: CLAIM, date: "2025-03-11" }],
+    findings: [{ claim: CLAIM, date: "2026-11-20" }],
   });
 }
 
@@ -82,7 +82,7 @@ function notesWithFindings(): ResearchNotes {
     findings: [
       {
         claim: CLAIM,
-        date: "2025-03-11",
+        date: "2026-11-20",
         sourceTitle: "Zanara election announced",
         sourceUrl: ELECTION_URL,
       },

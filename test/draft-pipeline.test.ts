@@ -36,14 +36,14 @@ const CLAIM =
 
 function extractionReply(): string {
   return JSON.stringify({
-    findings: [{ claim: CLAIM, date: "2025-03-11" }],
+    findings: [{ claim: CLAIM, date: "2026-11-20" }],
   });
 }
 
 function draftReply(): string {
   return JSON.stringify({
     links: [{ title: "Zanara election announced", url: ELECTION_URL }],
-    note: "The Zanara Election Commission announced a general election for 31 December 2026 (2025-03-11).",
+    note: "The Zanara Election Commission announced a general election for 31 December 2026 (2026-11-20).",
   });
 }
 
@@ -94,7 +94,7 @@ async function makeHarness(options: {
   const fakeSearch = new FakeSearchProvider({
     results: [
       {
-        publishedDate: "Tue, 11 Mar 2025 17:00:00 GMT",
+        publishedDate: "Fri, 20 Nov 2026 09:00:00 GMT",
         snippet: "The Zanara Election Commission announced an election.",
         title: "Zanara election announced",
         url: ELECTION_URL,
@@ -120,7 +120,7 @@ function notesWithFindings(): ResearchNotes {
     findings: [
       {
         claim: CLAIM,
-        date: "2025-03-11",
+        date: "2026-11-20T09:00:00.000Z",
         sourceTitle: "Zanara election announced",
         sourceUrl: ELECTION_URL,
       },
@@ -302,5 +302,161 @@ describe("runDraftPipeline", () => {
         store,
       }),
     ).rejects.toThrow(/search/);
+  });
+});
+
+describe("runDraftPipeline Gate 3 (second-provider review)", () => {
+  function secondReviewer(script: Array<{ text: string } | { error: Error }>) {
+    const fake = new FakeModelProvider({ script });
+    return {
+      fake,
+      model: new RoutedModelClient({
+        models: { primary: { fast: "fake-fast", strong: "fake-strong" } },
+        primary: fake,
+      }),
+    };
+  }
+
+  it("submits a draft both reviewers approve, and records the second score", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [draftReply(), judgeReply(1)],
+    });
+    const second = secondReviewer([{ text: judgeReply(1) }]);
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      secondReviewModel: second.model,
+      store,
+      submit,
+    });
+
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(result.gate3.outcome).toBe("passed");
+    expect(result.submitted).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(result.draft.status).toBe("submitted");
+    expect(result.draft.secondScore?.passed).toBe(true);
+    expect(second.fake.calls).toHaveLength(1);
+  });
+
+  it("never submits a draft the second reviewer rejects", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [draftReply(), judgeReply(1)],
+    });
+    const second = secondReviewer([{ text: judgeReply(0.2) }]);
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      secondReviewModel: second.model,
+      store,
+      submit,
+    });
+
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(result.gate3.outcome).toBe("failed");
+    expect(result.submitted).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(result.draft.status).toBe("rejected");
+    expect(result.draft.secondScore?.passed).toBe(false);
+  });
+
+  it("proceeds on Gates 1+2 when the second reviewer errors: an error is a skip, never a block", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [draftReply(), judgeReply(1)],
+    });
+    const second = secondReviewer([{ error: new Error("Groq down") }]);
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      secondReviewModel: second.model,
+      store,
+      submit,
+    });
+
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(result.gate3.outcome).toBe("skipped");
+    expect(result.submitted).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(result.draft.status).toBe("submitted");
+    expect(result.draft.secondScore).toBeUndefined();
+  });
+
+  it("skips Gate 3 and proceeds when no second reviewer is configured", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [draftReply(), judgeReply(1)],
+    });
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      store,
+      submit,
+    });
+
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(result.gate3.outcome).toBe("skipped");
+    expect(result.submitted).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(result.draft.status).toBe("submitted");
+  });
+
+  it("never runs Gate 3 when the first review already failed", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [draftReply(), judgeReply(0.2)],
+    });
+    const second = secondReviewer([{ text: judgeReply(1) }]);
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      secondReviewModel: second.model,
+      store,
+      submit,
+    });
+
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(result.gate3.outcome).toBe("skipped");
+    expect(result.submitted).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(result.draft.status).toBe("rejected");
+    expect(second.fake.calls).toHaveLength(0);
   });
 });

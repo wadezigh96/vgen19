@@ -291,7 +291,10 @@ committed. Placeholder values only in `.env.example`.
 | `GEMINI_API_KEY`                | No       | —          | Google AI Studio key, default model provider (free)     |
 | `GEMINI_FAST_MODEL`             | No       | `gemini-3.5-flash-lite` | Fast Gemini model: triage, extraction        |
 | `GEMINI_STRONG_MODEL`           | No       | `gemini-3.8-flash` | Strong Gemini model: drafting, judging        |
-| `OPENROUTER_API_KEY`            | No       | —          | OpenRouter key, fallback model provider (free models)   |
+| `GROQ_API_KEY`                  | No       | —          | Groq key, last provider in the chain (second fallback)  |
+| `GROQ_FAST_MODEL`               | No       | `openai/gpt-oss-20b` | Fast Groq model: triage, extraction           |
+| `GROQ_STRONG_MODEL`             | No       | `openai/gpt-oss-120b` | Strong Groq model: drafting, judging       |
+| `OPENROUTER_API_KEY`            | No       | —          | OpenRouter key, first fallback in the chain (free models) |
 | `OPENROUTER_FAST_MODEL`         | No       | `nvidia/nemotron-3.5-lightning:free` | Fast fallback model: triage, extraction |
 | `OPENROUTER_STRONG_MODEL`       | No       | `nvidia/nemotron-3-ultra-550b-a55b:free` | Strong fallback model: drafting, judging |
 | `TAVILY_API_KEY`                | No       | —          | Tavily key, default search provider (free)              |
@@ -310,12 +313,14 @@ committed. Placeholder values only in `.env.example`.
 | `VGEN19_CYCLE_TIME_BUDGET_MINUTES` | No    | `45`       | Per-cycle time budget in minutes; the runner stops picking new markets once it passes |
 
 Model IDs were verified against current documentation on 20 November
-2026 (see the note in `src/config.ts` for sources). Free models rotate,
-so if a default stops working, set the matching variable to a current
-free ID: any Gemini ID for the Gemini variables, and any ID ending in
-`:free` (or `openrouter/free`) for the OpenRouter variables. The
-OpenRouter provider refuses non-free IDs outright, so a bad value can
-never turn into a paid call.
+2026 for Gemini and OpenRouter, and on 29 November 2026 for Groq (see
+the note in `src/config.ts` for sources). Free models rotate, so if a
+default stops working, set the matching variable to a current free ID:
+any Gemini ID for the Gemini variables, any Groq free-plan production
+model (`openai/gpt-oss-120b`, `openai/gpt-oss-20b`) for the Groq
+variables, and any ID ending in `:free` (or `openrouter/free`) for the
+OpenRouter variables. The Groq and OpenRouter providers refuse
+non-free IDs outright, so a bad value can never turn into a paid call.
 
 ### Model providers
 
@@ -323,10 +328,13 @@ All model access goes through one interface (`ModelProvider`: chat
 completion plus structured JSON output) behind the routed client
 (`createRoutedClient`, built from `loadConfig` output). Routing sends
 triage and extraction to the fast model and drafting and judging to
-the stronger model. The default provider is Gemini (Google AI Studio
-free tier, `generateContent` endpoint); on any failure the client
-automatically tries the OpenRouter fallback once, then fails closed
-with both errors named. No retries, no paid tier.
+the stronger model. The chain is Gemini (Google AI Studio free tier,
+`generateContent` endpoint) first, OpenRouter (free models) second,
+and Groq (free plan, OpenAI-compatible `chat/completions` endpoint)
+last; a provider joins the chain only when its key is set, so a
+missing key skips it instead of breaking the run. On any failure the
+client automatically tries the next provider in the chain, then fails
+closed with every error named. No retries, no paid tier.
 
 Every model call consumes one unit of the per-cycle budget
 (`VGEN19_MODEL_CALL_BUDGET`, default 50), checked before the call is

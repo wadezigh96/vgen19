@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { loadConfig, requireKey } from "../src/config.js";
+import {
+  hasModelKey,
+  loadConfig,
+  primaryStrongModel,
+  requireKey,
+} from "../src/config.js";
 
 describe("loadConfig", () => {
   it("applies defaults when no variables are set", () => {
@@ -12,6 +17,7 @@ describe("loadConfig", () => {
     expect(config.reviewPassThreshold).toBe(0.7);
     expect(config.delphiApiKey).toBeUndefined();
     expect(config.geminiApiKey).toBeUndefined();
+    expect(config.groqApiKey).toBeUndefined();
     expect(config.openrouterApiKey).toBeUndefined();
     expect(config.tavilyApiKey).toBeUndefined();
     expect(config.maxMarketsPerCycle).toBeUndefined();
@@ -25,6 +31,8 @@ describe("loadConfig", () => {
     expect(config.notesCharBudget).toBeUndefined();
     expect(config.geminiFastModel).toBe("gemini-3.5-flash-lite");
     expect(config.geminiStrongModel).toBe("gemini-3.8-flash");
+    expect(config.groqFastModel).toBe("openai/gpt-oss-20b");
+    expect(config.groqStrongModel).toBe("openai/gpt-oss-120b");
     expect(config.openrouterFastModel).toBe(
       "nvidia/nemotron-3.5-lightning:free",
     );
@@ -39,6 +47,9 @@ describe("loadConfig", () => {
       GEMINI_API_KEY: "gemini-key",
       GEMINI_FAST_MODEL: "gemini-fast-custom",
       GEMINI_STRONG_MODEL: "gemini-strong-custom",
+      GROQ_API_KEY: "groq-key",
+      GROQ_FAST_MODEL: "openai/gpt-oss-20b-custom",
+      GROQ_STRONG_MODEL: "openai/gpt-oss-120b-custom",
       OPENROUTER_API_KEY: "openrouter-key",
       OPENROUTER_FAST_MODEL: "custom/fast:free",
       OPENROUTER_STRONG_MODEL: "custom/strong:free",
@@ -62,6 +73,9 @@ describe("loadConfig", () => {
     expect(config.geminiApiKey).toBe("gemini-key");
     expect(config.geminiFastModel).toBe("gemini-fast-custom");
     expect(config.geminiStrongModel).toBe("gemini-strong-custom");
+    expect(config.groqApiKey).toBe("groq-key");
+    expect(config.groqFastModel).toBe("openai/gpt-oss-20b-custom");
+    expect(config.groqStrongModel).toBe("openai/gpt-oss-120b-custom");
     expect(config.openrouterApiKey).toBe("openrouter-key");
     expect(config.openrouterFastModel).toBe("custom/fast:free");
     expect(config.openrouterStrongModel).toBe("custom/strong:free");
@@ -148,6 +162,55 @@ describe("loadConfig", () => {
     expect(() =>
       loadConfig({ VGEN19_REVIEW_PASS_THRESHOLD: "high" }),
     ).toThrow(/VGEN19_REVIEW_PASS_THRESHOLD/);
+  });
+});
+
+describe("hasModelKey", () => {
+  it("is false when no provider key is set", () => {
+    expect(hasModelKey(loadConfig({}))).toBe(false);
+  });
+
+  it("is true when any single provider key is set", () => {
+    expect(hasModelKey(loadConfig({ GEMINI_API_KEY: "k" }))).toBe(true);
+    expect(hasModelKey(loadConfig({ GROQ_API_KEY: "k" }))).toBe(true);
+    expect(hasModelKey(loadConfig({ OPENROUTER_API_KEY: "k" }))).toBe(true);
+  });
+});
+
+describe("primaryStrongModel", () => {
+  it("reports the Gemini strong model when the Gemini key is set", () => {
+    const config = loadConfig({
+      GEMINI_API_KEY: "gemini-key",
+      GROQ_API_KEY: "groq-key",
+      OPENROUTER_API_KEY: "openrouter-key",
+    });
+
+    expect(primaryStrongModel(config)).toBe("gemini-3.8-flash");
+  });
+
+  it("reports the Groq strong model when only the Groq key is set", () => {
+    const config = loadConfig({ GROQ_API_KEY: "groq-key" });
+
+    expect(primaryStrongModel(config)).toBe("openai/gpt-oss-120b");
+  });
+
+  it("reports the OpenRouter strong model when OpenRouter and Groq keys are set but Gemini is absent", () => {
+    const config = loadConfig({
+      GROQ_API_KEY: "groq-key",
+      OPENROUTER_API_KEY: "openrouter-key",
+    });
+
+    expect(primaryStrongModel(config)).toBe(
+      "nvidia/nemotron-3-ultra-550b-a55b:free",
+    );
+  });
+
+  it("reports the OpenRouter strong model when only the OpenRouter key is set", () => {
+    const config = loadConfig({ OPENROUTER_API_KEY: "openrouter-key" });
+
+    expect(primaryStrongModel(config)).toBe(
+      "nvidia/nemotron-3-ultra-550b-a55b:free",
+    );
   });
 });
 

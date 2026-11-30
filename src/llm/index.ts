@@ -8,12 +8,14 @@
 export { BaseModelProvider } from "./base.js";
 export {
   createRoutedClient,
+  createSecondReviewClient,
   DEFAULT_MODEL_CALL_BUDGET,
   route,
   RoutedModelClient,
   type CreateRoutedClientOptions,
   type ProviderModels,
   type RoutedModelClientOptions,
+  type SecondReviewClient,
 } from "./client.js";
 export {
   FakeModelProvider,
@@ -22,6 +24,11 @@ export {
   type FakeOutcome,
 } from "./fake.js";
 export { GeminiProvider, type GeminiProviderOptions } from "./gemini.js";
+export {
+  GroqProvider,
+  isFreeGroqModel,
+  type GroqProviderOptions,
+} from "./groq.js";
 export {
   DEFAULT_MODEL_TIMEOUT_MS,
   DEFAULT_SEARCH_TIMEOUT_MS,

@@ -15,7 +15,7 @@
  */
 
 import type { CliCommand, CliOutput } from "../cli.js";
-import { loadProcessConfig } from "../config.js";
+import { hasModelKey, loadProcessConfig } from "../config.js";
 import { createRoutedClient } from "../llm/client.js";
 import { MemoryStore } from "../memory/store.js";
 import {
@@ -98,15 +98,12 @@ export function createResearchCommand(
         if (overrides.researcherDeps !== undefined) {
           deps = overrides.researcherDeps;
         } else {
-          const hasModelKey =
-            config.geminiApiKey !== undefined ||
-            config.openrouterApiKey !== undefined;
-          if (config.tavilyApiKey === undefined && !hasModelKey) {
+          if (config.tavilyApiKey === undefined && !hasModelKey(config)) {
             throw new Error(
               "Cannot research: TAVILY_API_KEY and the model key " +
-                "(GEMINI_API_KEY or OPENROUTER_API_KEY) are both missing. " +
-                "Set at least the model key to research with keyless " +
-                "search, or set both keys (see .env.example).",
+                "(GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY) " +
+                "are both missing. Set at least the model key to research " +
+                "with keyless search, or set both keys (see .env.example).",
             );
           }
           const { keylessOnly, provider } = buildSearchProvider(config);

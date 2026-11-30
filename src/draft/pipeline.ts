@@ -28,9 +28,23 @@ import type { SearchProvider } from "../search/types.js";
 import { draftEvidence } from "./drafter.js";
 import { reviewDraft } from "./review.js";
 import type { DraftModel, EvidenceDraft } from "./types.js";
+import { errorMessage } from "../util.js";
 
 /** Sends one approved draft to Delphi. Ticket 06 provides the real one. */
 export type DraftSubmitter = (draft: EvidenceDraft) => Promise<void>;
+
+/**
+ * Gate 3's outcome for one draft: `passed` when the second provider
+ * agreed the draft is send-worthy, `failed` when it disagreed,
+ * `skipped` when Gate 3 never ran (no second reviewer configured,
+ * the first review already failed, or the second review errored —
+ * an error is a skip, never a block, so the draft proceeds on
+ * Gates 1+2).
+ */
+export type Gate3Outcome =
+  | { outcome: "passed" }
+  | { outcome: "failed" }
+  | { outcome: "skipped"; reason: string };
 
 export interface DraftPipelineDeps {
   /** The market to draft evidence for. */
@@ -39,6 +53,13 @@ export interface DraftPipelineDeps {
   store: MemoryStore;
   /** Routed model client, used for extraction, drafting, and judging. */
   model: DraftModel;
+  /**
+   * Gate 3's second reviewer: a DIFFERENT provider's client (Groq
+   * reviews Gemini drafts), used to re-review a draft the first
+   * reviewer passed. Omit it to run Gates 1+2 only — the draft
+   * proceeds, Gate 3 is recorded as skipped, and nothing errors.
+   */
+  secondReviewModel?: DraftModel;
   /** Search provider, required when no notes are provided. */
   search?: SearchProvider;
   /** Page reader, required when no notes are provided. */
@@ -73,6 +94,8 @@ export type DraftPipelineResult =
       draft: EvidenceDraft;
       /** The notes the draft was built from. */
       notes: ResearchNotes;
+      /** Gate 3's outcome for this draft. */
+      gate3: Gate3Outcome;
       /** True only when `submit` was called for this draft. */
       submitted: boolean;
     }
@@ -138,18 +161,61 @@ export async function runDraftPipeline(
     passThreshold: deps.passThreshold,
   });
   draft.score = score;
-  draft.status = score.passed ? "approved" : "rejected";
+
+  // Gate 3 (second-provider review): a draft the first reviewer
+  // passed gets re-reviewed by a DIFFERENT provider, and is
+  // send-worthy only when both agree. A second-review ERROR is a
+  // skip, never a block: an unreachable reviewer must not kill a
+  // good draft — only a completed fail verdict blocks sending.
+  let gate3: Gate3Outcome;
+  let finalPassed = score.passed;
+  if (deps.secondReviewModel === undefined) {
+    gate3 = {
+      outcome: "skipped",
+      reason:
+        "No second reviewer was configured; the draft proceeds on Gates 1+2.",
+    };
+  } else if (!score.passed) {
+    gate3 = {
+      outcome: "skipped",
+      reason: "The first review failed, so Gate 3 never ran.",
+    };
+  } else {
+    try {
+      const secondScore = await reviewDraft(
+        draft,
+        notes,
+        deps.secondReviewModel,
+        deps.store,
+        {
+          knownFacts: knownBefore,
+          now: deps.now,
+          passThreshold: deps.passThreshold,
+        },
+      );
+      draft.secondScore = secondScore;
+      gate3 = { outcome: secondScore.passed ? "passed" : "failed" };
+      finalPassed = secondScore.passed;
+    } catch (error) {
+      gate3 = {
+        outcome: "skipped",
+        reason: `The second review failed (${errorMessage(error)}); proceeding on Gates 1+2.`,
+      };
+    }
+  }
+
+  draft.status = finalPassed ? "approved" : "rejected";
   await deps.store.saveDraft(draft);
 
   // The submit gate: only an approved draft, only outside dry-run
   // mode, only when a submitter was injected. Every other path keeps
   // the draft in memory and never sends it.
-  if (!dryRun && deps.submit !== undefined && score.passed) {
+  if (!dryRun && deps.submit !== undefined && finalPassed) {
     await deps.submit(draft);
     draft.status = "submitted";
     await deps.store.saveDraft(draft);
-    return { draft, notes, outcome: "drafted", submitted: true };
+    return { draft, gate3, notes, outcome: "drafted", submitted: true };
   }
 
-  return { draft, notes, outcome: "drafted", submitted: false };
+  return { draft, gate3, notes, outcome: "drafted", submitted: false };
 }

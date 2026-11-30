@@ -19,14 +19,14 @@
  */
 
 import type { CliCommand, CliOutput } from "../cli.js";
-import { loadProcessConfig } from "../config.js";
+import { hasModelKey, loadProcessConfig } from "../config.js";
 import {
   runDraftPipeline,
   type DraftPipelineDeps,
   type DraftPipelineResult,
 } from "../draft/index.js";
 import type { RubricDimension } from "../draft/index.js";
-import { createRoutedClient } from "../llm/client.js";
+import { createRoutedClient, createSecondReviewClient } from "../llm/client.js";
 import { MemoryStore } from "../memory/store.js";
 import { createPageReader } from "../research/index.js";
 import { buildSearchProvider } from "../search/index.js";
@@ -73,6 +73,17 @@ function formatDraft(
   }
   if (dryRun) {
     lines.push("Dry run: this draft will not be submitted (dry-run mode).");
+  }
+  const gate3 = result.gate3;
+  lines.push(
+    `Gate 3 (second review): ${gate3.outcome.toUpperCase()}` +
+      (gate3.outcome === "skipped" ? ` - ${gate3.reason}` : ""),
+  );
+  if (draft.secondScore !== undefined) {
+    lines.push(
+      `Second review: overall ${draft.secondScore.overall.toFixed(2)} - ` +
+        `${draft.secondScore.passed ? "PASS" : "FAIL"}`,
+    );
   }
   lines.push("", "Note:", draft.note, "", "Links:");
   for (const link of draft.links) {
@@ -134,16 +145,13 @@ export function createDraftCommand(
         if (overrides.pipelineDeps !== undefined) {
           deps = overrides.pipelineDeps;
         } else {
-          const hasModelKey =
-            config.geminiApiKey !== undefined ||
-            config.openrouterApiKey !== undefined;
           if (notes === undefined) {
-            if (config.tavilyApiKey === undefined && !hasModelKey) {
+            if (config.tavilyApiKey === undefined && !hasModelKey(config)) {
               throw new Error(
                 "Cannot draft: TAVILY_API_KEY and the model key " +
-                  "(GEMINI_API_KEY or OPENROUTER_API_KEY) are both missing. " +
-                  "Set at least the model key to draft with keyless " +
-                  "search, or set both keys (see .env.example).",
+                  "(GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY) " +
+                  "are both missing. Set at least the model key to draft " +
+                  "with keyless search, or set both keys (see .env.example).",
               );
             }
             const { keylessOnly, provider } = buildSearchProvider(config);
@@ -165,17 +173,29 @@ export function createDraftCommand(
               store,
             };
           } else {
-            if (!hasModelKey) {
+            if (!hasModelKey(config)) {
               throw new Error(
-                "Cannot draft: the model key (GEMINI_API_KEY or " +
-                  "OPENROUTER_API_KEY) is missing. Set it before drafting " +
-                  "(see .env.example).",
+                "Cannot draft: the model key (GEMINI_API_KEY, " +
+                  "GROQ_API_KEY, or OPENROUTER_API_KEY) is missing. Set " +
+                  "it before drafting (see .env.example).",
               );
             }
             deps = {
               model: createRoutedClient(config),
               store,
             };
+          }
+
+          // Gate 3: a different provider re-reviews drafts the first
+          // reviewer passed. When the Groq key is absent this skips
+          // gracefully and the draft proceeds on Gates 1+2.
+          const secondReview = createSecondReviewClient(config);
+          if (secondReview.client !== undefined) {
+            deps.secondReviewModel = secondReview.client;
+          } else if (secondReview.skipReason !== undefined) {
+            output.writeOut(
+              `Gate 3 (second review) skipped: ${secondReview.skipReason}\n`,
+            );
           }
         }
 

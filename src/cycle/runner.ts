@@ -96,6 +96,13 @@ export interface CycleDeps {
   adapter: DelphiAdapter;
   /** Routed model client, used for extraction, drafting, and judging. */
   model: CycleModel;
+  /**
+   * Gate 3's second reviewer: a DIFFERENT provider's client, used to
+   * re-review drafts the first reviewer passed. Omit it to run
+   * Gates 1+2 only — Gate 3 is recorded as skipped and the cycle
+   * proceeds.
+   */
+  secondReviewModel?: CycleModel;
   /** Search provider for research. */
   search: SearchProvider;
   /** Page reader for source pages. */
@@ -167,6 +174,10 @@ export async function runCycle(deps: CycleDeps): Promise<CycleSummary> {
   const deadlineMs = startedAt.getTime() + cycleTimeBudgetMinutes * 60_000;
   const trace = new TraceWriter(deps.dataDir, cycleId, now);
   const modelCounter = createModelCallCounter(deps.model);
+  const secondReviewCounter =
+    deps.secondReviewModel !== undefined
+      ? createModelCallCounter(deps.secondReviewModel)
+      : undefined;
   const searchCounter = new CountingSearchProvider(deps.search);
 
   const marketsChecked: string[] = [];
@@ -207,7 +218,10 @@ export async function runCycle(deps: CycleDeps): Promise<CycleSummary> {
     );
     const cost: CycleCostRecord = {
       cycleId,
-      modelCalls: modelCounter.callsUsed(),
+      // Gate 3's second-review calls count toward the cycle total,
+      // so the cost record still shows every model call made.
+      modelCalls:
+        modelCounter.callsUsed() + (secondReviewCounter?.callsUsed() ?? 0),
       recordedAt: finishedAt,
       searchCalls: searchCounter.searchCalls,
       searchCreditsUsed: searchCounter.searchCreditsUsed,
@@ -477,6 +491,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleSummary> {
           readPage: deps.readPage,
           researcherLimits: deps.researcherLimits,
           search: searchCounter,
+          secondReviewModel: secondReviewCounter?.model,
           store: deps.store,
           submit: submitter,
         });
@@ -492,6 +507,7 @@ export async function runCycle(deps: CycleDeps): Promise<CycleSummary> {
         } else {
           trace.write("draft-created", {
             detail: {
+              gate3: result.gate3.outcome,
               passed: result.draft.score?.passed,
               reviewScore: result.draft.score?.overall,
               submitted: result.submitted,

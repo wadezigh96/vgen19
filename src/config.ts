@@ -27,7 +27,13 @@ export interface Vgen19Config {
   geminiFastModel: string;
   /** Strong Gemini model for drafting and judging. */
   geminiStrongModel: string;
-  /** OpenRouter API key, the fallback model provider. */
+  /** Groq API key, the last model provider in the chain (second fallback, after OpenRouter). */
+  groqApiKey?: string;
+  /** Fast Groq model for triage and extraction. */
+  groqFastModel: string;
+  /** Strong Groq model for drafting and judging. */
+  groqStrongModel: string;
+  /** OpenRouter API key, the first fallback model provider in the chain. */
   openrouterApiKey?: string;
   /** Fast OpenRouter model for triage and extraction. */
   openrouterFastModel: string;
@@ -87,9 +93,23 @@ export type EnvRecord = Record<string, string | undefined>;
  * model is the largest free reasoning model, and both answered every
  * live probe. Sources: teamday.ai OpenRouter free-models guide
  * (checked 28-30 Oct 2026) and hivra.cloud (Nov 2026).
+ *
+ * Groq (free plan): the plan needs no card and never expires; the two
+ * production chat models are `openai/gpt-oss-120b` (strong) and
+ * `openai/gpt-oss-20b` (fast), each at 30 requests/min, 1,000
+ * requests/day, 8,000 tokens/min and 200,000 tokens/day. The Llama
+ * models (`llama-3.1-8b-instant`, `llama-3.3-70b-versatile`) named in
+ * the research file are Enterprise-only on Groq since Aug 2026 — the
+ * models page lists them as Contact Sales with no free-plan quota —
+ * so they are NOT defaults here despite the file naming them. The
+ * Qwen model is a preview, so it is not a default either. Sources:
+ * console.groq.com/docs/rate-limits and console.groq.com/docs/models
+ * (checked 29 Nov 2026).
  */
 export const DEFAULT_GEMINI_FAST_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_GEMINI_STRONG_MODEL = "gemini-3.8-flash";
+export const DEFAULT_GROQ_FAST_MODEL = "openai/gpt-oss-20b";
+export const DEFAULT_GROQ_STRONG_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_OPENROUTER_FAST_MODEL =
   "nvidia/nemotron-3.5-lightning:free";
 export const DEFAULT_OPENROUTER_STRONG_MODEL =
@@ -174,6 +194,11 @@ export function loadConfig(env: EnvRecord): Vgen19Config {
       clean(env["GEMINI_FAST_MODEL"]) ?? DEFAULT_GEMINI_FAST_MODEL,
     geminiStrongModel:
       clean(env["GEMINI_STRONG_MODEL"]) ?? DEFAULT_GEMINI_STRONG_MODEL,
+    groqApiKey: clean(env["GROQ_API_KEY"]),
+    groqFastModel:
+      clean(env["GROQ_FAST_MODEL"]) ?? DEFAULT_GROQ_FAST_MODEL,
+    groqStrongModel:
+      clean(env["GROQ_STRONG_MODEL"]) ?? DEFAULT_GROQ_STRONG_MODEL,
     maxMarketsPerCycle: parsePositiveInt(
       env["VGEN19_MAX_MARKETS_PER_CYCLE"],
       "VGEN19_MAX_MARKETS_PER_CYCLE",
@@ -224,16 +249,35 @@ export function loadConfig(env: EnvRecord): Vgen19Config {
 }
 
 /**
+ * True when at least one model provider key is set. The commands use
+ * this for their pre-checks so a missing key fails closed with a
+ * clear message instead of building a client that cannot call
+ * anything. Mirrors `createRoutedClient`'s chain: Gemini, Groq,
+ * OpenRouter.
+ */
+export function hasModelKey(config: Vgen19Config): boolean {
+  return (
+    config.geminiApiKey !== undefined ||
+    config.groqApiKey !== undefined ||
+    config.openrouterApiKey !== undefined
+  );
+}
+
+/**
  * The strong model id of the primary provider, for the identity sent
  * with Delphi requests: Gemini's strong model when the Gemini key is
- * set, else OpenRouter's. Mirrors `createRoutedClient`'s choice of
- * primary, so an OpenRouter-only setup never reports a Gemini model
- * it never used.
+ * set, else OpenRouter's when the OpenRouter key is set, else Groq's.
+ * Mirrors `createRoutedClient`'s choice of primary, so a setup that
+ * never uses a provider never reports that provider's model.
  */
 export function primaryStrongModel(config: Vgen19Config): string {
-  return config.geminiApiKey !== undefined
-    ? config.geminiStrongModel
-    : config.openrouterStrongModel;
+  if (config.geminiApiKey !== undefined) {
+    return config.geminiStrongModel;
+  }
+  if (config.openrouterApiKey !== undefined) {
+    return config.openrouterStrongModel;
+  }
+  return config.groqStrongModel;
 }
 
 /**

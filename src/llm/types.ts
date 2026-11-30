@@ -4,8 +4,9 @@
  *
  * Every model call in Vgen19 goes through a `ModelProvider`. Providers are
  * pluggable behind this interface (see ADR-0002): the default is a free
- * tier (Google AI Studio Gemini) and the fallback is a second free tier
- * (OpenRouter free models). There is no paid tier anywhere in this
+ * tier (Google AI Studio Gemini), the second provider is a second free
+ * tier (OpenRouter free models), and the last provider is a third free
+ * tier (Groq free plan). There is no paid tier anywhere in this
  * codebase.
  */
 

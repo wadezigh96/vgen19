@@ -47,7 +47,7 @@ function validDraft(overrides: Partial<EvidenceDraft> = {}): EvidenceDraft {
       },
     ],
     marketId: MARKET_ID,
-    note: "The Zanara Election Commission announced a general election for 31 December 2026 (2025-03-11).",
+    note: "The Zanara Election Commission announced a general election for 31 December 2026 (2026-11-20).",
     status: "draft",
     ...overrides,
   };
@@ -149,7 +149,7 @@ function notesWithFindings(): ResearchNotes {
       {
         claim:
           "The Zanara Election Commission announced a general election for 31 December 2026.",
-        date: "2025-03-11",
+        date: "2026-11-20T09:00:00.000Z",
         sourceTitle: "Zanara election announced",
         sourceUrl: ELECTION_URL,
       },
@@ -423,6 +423,10 @@ describe("reviewDraft", () => {
       notesWithFindings(),
       routedClient(fake),
       store,
+      // Gate 1 judges source age against the clock, so the review
+      // needs the fixed clock: the fixture finding is 1 hour old at
+      // FIXED_NOW, but 9 days old at the real clock.
+      { now: () => FIXED_NOW },
     );
 
     expect(score.dimensions.sourced.score).toBeCloseTo(0.5);
@@ -476,7 +480,7 @@ describe("reviewDraft", () => {
       notesWithFindings(),
       routedClient(fake),
       store,
-      { knownFacts: [] },
+      { knownFacts: [], now: () => FIXED_NOW },
     );
 
     expect(score.dimensions.novel.score).toBe(1);
@@ -525,7 +529,7 @@ describe("reviewDraft", () => {
       notesWithFindings(),
       model,
       store,
-      { passThreshold: 0.9 },
+      { now: () => FIXED_NOW, passThreshold: 0.9 },
     );
     expect(strict.overall).toBeCloseTo(0.84);
     expect(strict.passed).toBe(false);
@@ -535,7 +539,7 @@ describe("reviewDraft", () => {
       notesWithFindings(),
       model,
       store,
-      { passThreshold: 0.8 },
+      { now: () => FIXED_NOW, passThreshold: 0.8 },
     );
     expect(lenient.overall).toBeCloseTo(0.84);
     expect(lenient.passed).toBe(true);
@@ -561,6 +565,7 @@ describe("reviewDraft", () => {
       notesWithFindings(),
       routedClient(fake),
       store,
+      { now: () => FIXED_NOW },
     );
 
     expect(score.dimensions.sourced.score).toBe(1);
@@ -582,5 +587,106 @@ describe("reviewDraft", () => {
       ),
     ).rejects.toThrow(DraftValidationError);
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it("scores novel 0 when every finding is stale, but the draft can still pass on the other dimensions", async () => {
+    const store = new MemoryStore(await makeTempDir());
+    const fake = new FakeModelProvider({ script: [{ text: STRONG_JUDGMENT }] });
+    const staleNotes: ResearchNotes = {
+      ...notesWithFindings(),
+      findings: [
+        {
+          claim:
+            "The Zanara Election Commission announced a general election for 31 December 2026.",
+          date: "2025-03-11",
+          sourceTitle: "Zanara election announced",
+          sourceUrl: ELECTION_URL,
+        },
+      ],
+    };
+
+    const score = await reviewDraft(
+      validDraft(),
+      staleNotes,
+      routedClient(fake),
+      store,
+      { now: () => FIXED_NOW },
+    );
+
+    // Gate 1 drops the stale finding from novelty, but it is a
+    // dimension, not a hard gate: a synthesis of older data can still
+    // be novel (Canada, BLS, UK GDP were all accepted on older
+    // official data), so the draft passes on its other dimensions.
+    expect(score.dimensions.novel.score).toBe(0);
+    expect(score.dimensions.novel.rationale).toContain("stale");
+    expect(score.overall).toBeCloseTo(0.8);
+    expect(score.passed).toBe(true);
+  });
+
+  it("scores novel 0 for a finding that reports a public poll", async () => {
+    const store = new MemoryStore(await makeTempDir());
+    const fake = new FakeModelProvider({ script: [{ text: STRONG_JUDGMENT }] });
+    const pollNotes: ResearchNotes = {
+      ...notesWithFindings(),
+      findings: [
+        {
+          claim: "A new poll shows the leading party at 40 percent.",
+          date: "2026-11-20T09:00:00.000Z",
+          sourceTitle: "National poll, November 2026",
+          sourceUrl: ELECTION_URL,
+        },
+      ],
+    };
+
+    const score = await reviewDraft(
+      validDraft(),
+      pollNotes,
+      routedClient(fake),
+      store,
+      { now: () => FIXED_NOW },
+    );
+
+    expect(score.dimensions.novel.score).toBe(0);
+    expect(score.dimensions.novel.rationale).toContain("poll");
+  });
+
+  it("scores novel 0 for a paraphrase of a known fact", async () => {
+    const store = new MemoryStore(await makeTempDir());
+    const fake = new FakeModelProvider({ script: [{ text: STRONG_JUDGMENT }] });
+    const paraphraseNotes: ResearchNotes = {
+      ...notesWithFindings(),
+      findings: [
+        {
+          claim:
+            "Zanara election commission announces general election for 31 December 2026.",
+          date: "2026-11-20T09:00:00.000Z",
+          sourceTitle: "Zanara election announced",
+          sourceUrl: "https://example.invalid/other/zanara-election",
+        },
+      ],
+    };
+
+    const score = await reviewDraft(
+      validDraft(),
+      paraphraseNotes,
+      routedClient(fake),
+      store,
+      {
+        knownFacts: [
+          {
+            claim:
+              "The Zanara Election Commission announced a general election for 31 December 2026.",
+            normalizedClaim:
+              "the zanara election commission announced a general election for 31 december 2026.",
+            recordedAt: "2026-11-19T10:00:00.000Z",
+            sourceUrl: ELECTION_URL,
+          },
+        ],
+        now: () => FIXED_NOW,
+      },
+    );
+
+    expect(score.dimensions.novel.score).toBe(0);
+    expect(score.dimensions.novel.rationale).toContain("similar");
   });
 });

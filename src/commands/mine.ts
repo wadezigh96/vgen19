@@ -20,6 +20,7 @@
 
 import type { CliCommand, CliOutput } from "../cli.js";
 import {
+  hasModelKey,
   loadProcessConfig,
   primaryStrongModel,
   type Vgen19Config,
@@ -27,7 +28,7 @@ import {
 import { runCycle, type CycleDeps } from "../cycle/runner.js";
 import { formatCycleSummaryLine } from "../cycle/report.js";
 import { createConfiguredDelphiAdapter } from "../delphi/index.js";
-import { createRoutedClient } from "../llm/client.js";
+import { createRoutedClient, createSecondReviewClient } from "../llm/client.js";
 import { MemoryStore } from "../memory/store.js";
 import { createPageReader } from "../research/index.js";
 import { buildSearchProvider } from "../search/index.js";
@@ -74,13 +75,10 @@ export function createMineCommand(
               dryRun || overrides.cycleDeps.dryRun === true,
           };
         } else {
-          const hasModelKey =
-            config.geminiApiKey !== undefined ||
-            config.openrouterApiKey !== undefined;
-          if (!hasModelKey) {
+          if (!hasModelKey(config)) {
             throw new Error(
-              "Cannot mine: the model key (GEMINI_API_KEY or " +
-                "OPENROUTER_API_KEY) is missing. Set it before mining " +
+              "Cannot mine: the model key (GEMINI_API_KEY, GROQ_API_KEY, " +
+                "or OPENROUTER_API_KEY) is missing. Set it before mining " +
                 "(see .env.example).",
             );
           }
@@ -119,6 +117,18 @@ export function createMineCommand(
             submissionModel: primaryStrongModel(config),
             warn: (message: string) => output.writeErr(`${message}\n`),
           };
+
+          // Gate 3: a different provider re-reviews drafts the first
+          // reviewer passed. When the Groq key is absent this skips
+          // gracefully and the cycle proceeds on Gates 1+2.
+          const secondReview = createSecondReviewClient(config);
+          if (secondReview.client !== undefined) {
+            deps.secondReviewModel = secondReview.client;
+          } else if (secondReview.skipReason !== undefined) {
+            output.writeOut(
+              `Gate 3 (second review) skipped: ${secondReview.skipReason}\n`,
+            );
+          }
         }
 
         const summary = await runCycle(deps);

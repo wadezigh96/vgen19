@@ -86,6 +86,12 @@ export interface EvidenceDraft {
   status: DraftStatus;
   /** Self-review score, once the draft has been reviewed. */
   score?: ReviewScore;
+  /**
+   * Gate 3's second-provider review score, when a second reviewer
+   * ran. The primary score stays authoritative for the report; this
+   * one only records that a different provider agreed (or did not).
+   */
+  secondScore?: ReviewScore;
 }
 
 /**

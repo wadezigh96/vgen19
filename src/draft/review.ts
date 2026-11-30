@@ -6,15 +6,16 @@
  * Each dimension is scored 0..1 with a short rationale. Two
  * dimensions are checked deterministically and gate the model's
  * judgment: sourced (every link must appear in the notes' sources)
- * and novel (no finding may overlap a known fact already recorded for
- * the market). Dated is fully deterministic (the note or its findings
- * carry dates). Relevant and no-invented-facts are model judgments
- * against the market question and the findings. The overall score is
- * the mean of the five; a draft passes at or above the threshold
- * (default 0.7, configurable) AND only when every cited link is
- * grounded: sourcing is a hard gate, not one vote among five, so a
- * draft citing an invented link fails even when the mean clears the
- * threshold.
+ * and novel (Gate 1, `src/draft/gate1.ts`: how many findings are
+ * fresh, not duplicates of submitted facts, and not from
+ * forecaster-visible source classes). Dated is fully deterministic
+ * (the note or its findings carry dates). Relevant and
+ * no-invented-facts are model judgments against the market question
+ * and the findings. The overall score is the mean of the five; a
+ * draft passes at or above the threshold (default 0.7, configurable)
+ * AND only when every cited link is grounded: sourcing is a hard
+ * gate, not one vote among five, so a draft citing an invented link
+ * fails even when the mean clears the threshold.
  *
  * The judge never sends anything: it only returns the score. The
  * pipeline decides the draft's status from it: below threshold the
@@ -30,11 +31,7 @@
 
 import type { JsonSchema } from "../llm/types.js";
 import type { MemoryStore } from "../memory/store.js";
-import {
-  knownFactKey,
-  type KnownFact,
-  type ResearchNotes,
-} from "../research/notes.js";
+import { type KnownFact, type ResearchNotes } from "../research/notes.js";
 import {
   DEFAULT_REVIEW_PASS_THRESHOLD,
   type DimensionScore,
@@ -43,6 +40,7 @@ import {
   type ReviewScore,
   type RubricDimension,
 } from "./types.js";
+import { checkGate1, describeGate1Reasons } from "./gate1.js";
 import { validateDraft } from "./validate.js";
 
 const JUDGING_SYSTEM_PROMPT = [
@@ -144,6 +142,7 @@ export async function reviewDraft(
     );
   }
 
+  const now = options.now?.() ?? new Date();
   const knownFacts =
     options.knownFacts ?? (await store.loadKnownFacts(draft.marketId));
 
@@ -169,19 +168,22 @@ export async function reviewDraft(
       ? 0.5
       : 0;
 
-  // Novel (deterministic): no finding may overlap a known fact
-  // already recorded for the market (same normalized claim, same
-  // source). With no findings there is nothing to overlap.
-  const knownKeys = new Set(
-    knownFacts.map((fact) => knownFactKey(fact.claim, fact.sourceUrl)),
-  );
-  const overlapping = notes.findings.filter((finding) =>
-    knownKeys.has(knownFactKey(finding.claim, finding.sourceUrl)),
-  ).length;
+  // Novel (deterministic, Gate 1): the share of findings that pass
+  // the deterministic rules — fresh, not a duplicate of a submitted
+  // fact, and not from a forecaster-visible source class. With no
+  // findings there is nothing to be unoriginal about, so it is 1.
+  // Gate 1 is a dimension, not a hard gate: a synthesis of older
+  // official data (Canada, BLS, UK GDP were all accepted on it) can
+  // still pass on its other dimensions.
+  const gate1 = checkGate1(notes.findings, knownFacts, now);
   const novelDeterministic =
-    notes.findings.length === 0
-      ? 1
-      : (notes.findings.length - overlapping) / notes.findings.length;
+    notes.findings.length === 0 ? 1 : gate1.passing / notes.findings.length;
+  const gate1Dropped = gate1.verdicts.flatMap((verdict) => verdict.reasons);
+  const gate1Summary =
+    `${gate1.passing} of ${notes.findings.length} findings pass Gate 1` +
+    (gate1Dropped.length === 0
+      ? ""
+      : `; dropped: ${describeGate1Reasons(gate1Dropped)}`);
 
   const judgment = await model.completeJson<JudgmentReply>(
     "judging",
@@ -232,9 +234,7 @@ export async function reviewDraft(
       score: clampScore(judgment.noInventedFacts.score),
     },
     novel: {
-      rationale:
-        `${overlapping} of ${notes.findings.length} findings overlap ` +
-        `known facts for this market. ${judgment.novel.rationale}`,
+      rationale: `${gate1Summary}. ${judgment.novel.rationale}`,
       score: Math.min(
         novelDeterministic,
         clampScore(judgment.novel.score),
@@ -272,7 +272,7 @@ export async function reviewDraft(
     dimensions,
     overall,
     passed: grounded && overall >= threshold,
-    reviewedAt: (options.now?.() ?? new Date()).toISOString(),
+    reviewedAt: now.toISOString(),
     threshold,
   };
 }

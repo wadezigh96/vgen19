@@ -162,6 +162,120 @@ describe("RoutedModelClient fallback", () => {
   });
 });
 
+describe("RoutedModelClient provider chain", () => {
+  function makeChainClient(options: {
+    budget?: number;
+    extraFallbackScript?: Array<{ text: string } | { error: Error }>;
+    fallbackScript?: Array<{ text: string } | { error: Error }>;
+    primaryScript?: Array<{ text: string } | { error: Error }>;
+  } = {}) {
+    const primary = new FakeModelProvider({
+      defaultText: "primary reply",
+      script: options.primaryScript ?? [],
+    });
+    const fallback = new FakeModelProvider({
+      defaultText: "fallback reply",
+      script: options.fallbackScript ?? [],
+    });
+    const extraFallback = new FakeModelProvider({
+      defaultText: "extra fallback reply",
+      script: options.extraFallbackScript ?? [],
+    });
+    const client = new RoutedModelClient({
+      budget: options.budget,
+      extraFallbacks: [extraFallback],
+      fallback,
+      models: {
+        extraFallbacks: [{ fast: "x-fast", strong: "x-strong" }],
+        fallback: { fast: "or-fast:free", strong: "or-strong:free" },
+        primary: { fast: "gem-fast", strong: "gem-strong" },
+      },
+      primary,
+    });
+    return { client, extraFallback, fallback, primary };
+  }
+
+  it("tries extra fallbacks in order after the fallback fails", async () => {
+    const { client, extraFallback, fallback, primary } = makeChainClient({
+      fallbackScript: [{ error: new Error("Groq down") }],
+      primaryScript: [{ error: new Error("Gemini down") }],
+    });
+
+    const reply = await client.completeChat("triage", [...USER_MESSAGE]);
+
+    expect(reply).toBe("extra fallback reply");
+    expect(primary.calls).toHaveLength(1);
+    expect(fallback.calls).toHaveLength(1);
+    expect(extraFallback.calls).toHaveLength(1);
+    expect(extraFallback.calls[0]?.model).toBe("x-fast");
+  });
+
+  it("uses the strong extra-fallback model for drafting", async () => {
+    const { client, extraFallback } = makeChainClient({
+      fallbackScript: [{ error: new Error("Groq down") }],
+      primaryScript: [{ error: new Error("Gemini down") }],
+    });
+
+    await client.completeChat("drafting", [...USER_MESSAGE]);
+
+    expect(extraFallback.calls[0]?.model).toBe("x-strong");
+  });
+
+  it("throws an error naming every provider when the whole chain fails", async () => {
+    const { client } = makeChainClient({
+      extraFallbackScript: [{ error: new Error("OpenRouter down") }],
+      fallbackScript: [{ error: new Error("Groq down") }],
+      primaryScript: [{ error: new Error("Gemini down") }],
+    });
+
+    const error = await client
+      .completeChat("triage", [...USER_MESSAGE])
+      .then(
+        () => null,
+        (caught: unknown) => caught,
+      );
+
+    expect(error).toBeInstanceOf(ProviderError);
+    expect((error as Error).message).toMatch(/Gemini down/);
+    expect((error as Error).message).toMatch(/Groq down/);
+    expect((error as Error).message).toMatch(/OpenRouter down/);
+  });
+
+  it("counts every attempt in the chain against the budget", async () => {
+    const { client } = makeChainClient({
+      budget: 3,
+      extraFallbackScript: [{ error: new Error("OpenRouter down") }],
+      fallbackScript: [{ error: new Error("Groq down") }],
+      primaryScript: [{ error: new Error("Gemini down") }],
+    });
+
+    await expect(
+      client.completeChat("triage", [...USER_MESSAGE]),
+    ).rejects.toThrow(ProviderError);
+    expect(client.callsUsed).toBe(3);
+    await expect(
+      client.completeChat("triage", [...USER_MESSAGE]),
+    ).rejects.toThrow(BudgetExhaustedError);
+  });
+
+  it("throws at construction when extra fallbacks and their models do not line up", () => {
+    const primary = new FakeModelProvider({ defaultText: "primary reply" });
+    const extra = new FakeModelProvider({ defaultText: "extra reply" });
+
+    expect(
+      () =>
+        new RoutedModelClient({
+          extraFallbacks: [extra],
+          models: {
+            extraFallbacks: [],
+            primary: { fast: "gem-fast", strong: "gem-strong" },
+          },
+          primary,
+        }),
+    ).toThrow(/extra fallback/i);
+  });
+});
+
 describe("RoutedModelClient budget", () => {
   it("stops calls at the budget limit with no further attempt", async () => {
     const { client, primary } = makeClient({ budget: 2 });

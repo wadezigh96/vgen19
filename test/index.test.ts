@@ -67,7 +67,7 @@ function notesWithFindings(): ResearchNotes {
       {
         claim:
           "The Zanara Election Commission announced a general election for 31 December 2026.",
-        date: "2025-03-11",
+        date: "2026-11-20T09:00:00.000Z",
         sourceTitle: "Zanara election announced",
         sourceUrl: ELECTION_URL,
       },
@@ -179,7 +179,7 @@ describe("public API", () => {
               {
                 claim:
                   "The Zanara Election Commission announced an election.",
-                date: "2025-03-11",
+                date: "2026-11-20T09:00:00.000Z",
               },
             ],
           }),
