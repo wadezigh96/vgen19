@@ -56,6 +56,19 @@ function judgeReply(score: number): string {
   });
 }
 
+function critiqueReply(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    edgeClear: true,
+    edgeConfidence: 90,
+    fatalWeakness: false,
+    primarySource: true,
+    reason: "Critic: primary local data the forecaster has not seen.",
+    strengths: ["Critic: primary local source."],
+    weaknesses: ["Critic: one source only."],
+    ...overrides,
+  });
+}
+
 /** A recording fake submitter: counts every call and keeps the drafts. */
 function recordingSubmitter(): {
   calls: EvidenceDraft[];
@@ -79,7 +92,7 @@ interface Harness {
 
 async function makeHarness(options: {
   judgeScore?: number;
-  modelScript?: string[];
+  modelScript?: Array<string | { error: Error }>;
 }): Promise<Harness> {
   const dataDir = await makeTempDir();
   const store = new MemoryStore(dataDir);
@@ -89,7 +102,10 @@ async function makeHarness(options: {
       extractionReply(),
       draftReply(),
       judgeReply(options.judgeScore ?? 1),
-    ]).map((text) => ({ text })),
+      critiqueReply(),
+    ]).map((entry) =>
+      typeof entry === "string" ? { text: entry } : entry,
+    ),
   });
   const fakeSearch = new FakeSearchProvider({
     results: [
@@ -266,7 +282,7 @@ describe("runDraftPipeline", () => {
 
   it("skips research when notes are already provided", async () => {
     const { fakeSearch, model, store } = await makeHarness({
-      modelScript: [draftReply(), judgeReply(1)],
+      modelScript: [draftReply(), judgeReply(1), critiqueReply()],
     });
     const { calls, submit } = recordingSubmitter();
 
@@ -319,7 +335,7 @@ describe("runDraftPipeline Gate 3 (second-provider review)", () => {
 
   it("submits a draft both reviewers approve, and records the second score", async () => {
     const { model, store } = await makeHarness({
-      modelScript: [draftReply(), judgeReply(1)],
+      modelScript: [draftReply(), judgeReply(1), critiqueReply()],
     });
     const second = secondReviewer([{ text: judgeReply(1) }]);
     const { calls, submit } = recordingSubmitter();
@@ -349,7 +365,7 @@ describe("runDraftPipeline Gate 3 (second-provider review)", () => {
 
   it("never submits a draft the second reviewer rejects", async () => {
     const { model, store } = await makeHarness({
-      modelScript: [draftReply(), judgeReply(1)],
+      modelScript: [draftReply(), judgeReply(1), critiqueReply()],
     });
     const second = secondReviewer([{ text: judgeReply(0.2) }]);
     const { calls, submit } = recordingSubmitter();
@@ -378,7 +394,7 @@ describe("runDraftPipeline Gate 3 (second-provider review)", () => {
 
   it("proceeds on Gates 1+2 when the second reviewer errors: an error is a skip, never a block", async () => {
     const { model, store } = await makeHarness({
-      modelScript: [draftReply(), judgeReply(1)],
+      modelScript: [draftReply(), judgeReply(1), critiqueReply()],
     });
     const second = secondReviewer([{ error: new Error("Groq down") }]);
     const { calls, submit } = recordingSubmitter();
@@ -407,7 +423,7 @@ describe("runDraftPipeline Gate 3 (second-provider review)", () => {
 
   it("skips Gate 3 and proceeds when no second reviewer is configured", async () => {
     const { model, store } = await makeHarness({
-      modelScript: [draftReply(), judgeReply(1)],
+      modelScript: [draftReply(), judgeReply(1), critiqueReply()],
     });
     const { calls, submit } = recordingSubmitter();
 
@@ -433,7 +449,7 @@ describe("runDraftPipeline Gate 3 (second-provider review)", () => {
 
   it("never runs Gate 3 when the first review already failed", async () => {
     const { model, store } = await makeHarness({
-      modelScript: [draftReply(), judgeReply(0.2)],
+      modelScript: [draftReply(), judgeReply(0.2), critiqueReply()],
     });
     const second = secondReviewer([{ text: judgeReply(1) }]);
     const { calls, submit } = recordingSubmitter();
@@ -458,5 +474,134 @@ describe("runDraftPipeline Gate 3 (second-provider review)", () => {
     expect(calls).toHaveLength(0);
     expect(result.draft.status).toBe("rejected");
     expect(second.fake.calls).toHaveLength(0);
+  });
+});
+
+describe("runDraftPipeline Gate 4 (Elite self-critique)", () => {
+  it("submits a passed draft whose self-critique authorizes auto-submit", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [draftReply(), judgeReply(1), critiqueReply()],
+    });
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      store,
+      submit,
+    });
+
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(calls).toHaveLength(1);
+    expect(result.submitted).toBe(true);
+    expect(result.draft.status).toBe("submitted");
+    expect(result.draft.selfCritique?.decision).toBe("auto-submit");
+    expect(result.draft.selfCritique?.edgeConfidence).toBe(90);
+
+    const saved = await store.loadDraft("draft-1");
+    expect(saved?.selfCritique?.decision).toBe("auto-submit");
+  });
+
+  it("never attempts a passed draft whose self-critique waits for review", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [
+        draftReply(),
+        judgeReply(1),
+        critiqueReply({ edgeConfidence: 60 }),
+      ],
+    });
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      store,
+      submit,
+    });
+
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(calls).toHaveLength(0);
+    expect(result.submitted).toBe(false);
+    expect(result.draft.status).toBe("approved");
+    expect(result.draft.selfCritique?.decision).toBe("wait-for-review");
+    expect(result.draft.selfCritique?.edgeConfidence).toBe(60);
+
+    const saved = await store.loadDraft("draft-1");
+    expect(saved?.status).toBe("approved");
+    expect(saved?.selfCritique?.decision).toBe("wait-for-review");
+  });
+
+  it("holds the draft for review when the self-critique call fails", async () => {
+    const { model, store } = await makeHarness({
+      modelScript: [
+        draftReply(),
+        judgeReply(1),
+        { error: new Error("critic down") },
+      ],
+    });
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      notes: notesWithFindings(),
+      now: () => FIXED_NOW,
+      store,
+      submit,
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(result.submitted).toBe(false);
+    expect(result.draft.status).toBe("approved");
+    expect(result.draft.selfCritique?.decision).toBe("wait-for-review");
+    expect(result.draft.selfCritique?.reason).toContain("critic down");
+  });
+
+  it("never spends a self-critique call on a rejected draft", async () => {
+    const { fakeModel, fakeSearch, model, store } = await makeHarness({
+      judgeScore: 0.2,
+    });
+    const { calls, submit } = recordingSubmitter();
+
+    const result = await runDraftPipeline({
+      createId: () => "draft-1",
+      market: MARKET,
+      model,
+      now: () => FIXED_NOW,
+      readPage: async (url: string) => ({
+        text: "The Zanara Election Commission announced a general election for 31 December 2026.",
+        url,
+      }),
+      search: fakeSearch,
+      store,
+      submit,
+    });
+
+    expect(calls).toHaveLength(0);
+    expect(result.outcome).toBe("drafted");
+    if (result.outcome !== "drafted") {
+      throw new Error("expected a drafted outcome");
+    }
+    expect(result.draft.status).toBe("rejected");
+    expect(result.draft.selfCritique).toBeUndefined();
+    // Extraction, drafting, judging only: no critique call.
+    expect(fakeModel.calls).toHaveLength(3);
   });
 });

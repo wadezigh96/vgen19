@@ -62,6 +62,17 @@ function replyForCallKind(messages: Array<{ content: string; role: string }>): s
       sourced: { rationale: "Judge: cited.", score: 1 },
     });
   }
+  if (system.includes("Elite self-critique")) {
+    return JSON.stringify({
+      edgeClear: true,
+      edgeConfidence: 90,
+      fatalWeakness: false,
+      primarySource: true,
+      reason: "Critic: primary local data the forecaster has not seen.",
+      strengths: ["Critic: primary local source."],
+      weaknesses: ["Critic: one source only."],
+    });
+  }
   throw new Error(`Unexpected model call in mine test: ${system.slice(0, 80)}`);
 }
 

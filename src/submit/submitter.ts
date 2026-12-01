@@ -13,8 +13,9 @@
  * not approved, resolve from an existing submission for this draft
  * (a crash left it recorded but the draft approved), refuse while a
  * pending submission exists for the draft (a crash left the send
- * unresolved), enforce the human approval gate (ADR 0004, fail
- * closed), refuse past the market's evidence cutoff, enforce the
+ * unresolved), enforce the Elite gate (ADR 0005, amending ADR 0004:
+ * human approval OR an Elite self-critique auto-submit decision,
+ * fail closed), refuse past the market's evidence cutoff, enforce the
  * per-market and per-cycle caps, record a pending submission, send
  * through the adapter, parse the receipt strictly, record the
  * submission and any reward, record the submitted facts as known,
@@ -36,7 +37,8 @@ import { randomUUID } from "node:crypto";
 import { AGENT_NAME, HARNESS } from "../agent.js";
 import type { DelphiAdapter } from "../delphi/adapter.js";
 import type { DraftSubmitter } from "../draft/pipeline.js";
-import type { EvidenceDraft } from "../draft/types.js";
+import { allowsEliteAutoSubmit } from "../draft/self-critique.js";
+import type { EvidenceDraft, SelfCritique } from "../draft/types.js";
 import { validateDraft } from "../draft/validate.js";
 import type { MemoryStore } from "../memory/store.js";
 import { pastEvidenceCutoff } from "../policy/limits.js";
@@ -51,10 +53,47 @@ import {
   ReceiptParseError,
   SubmissionRefusedError,
   SubmissionRejectedError,
+  type Approval,
   type RefusalReason,
   type SubmissionReceipt,
   type SubmissionRecord,
 } from "./types.js";
+
+/**
+ * The one send-authorization rule (ADR 0005), shared by `submitDraft`
+ * and the cycle runner's trace wrapper: a single source of truth, so
+ * the audit label and the send decision can never disagree. A send
+ * is authorized by a human approval record OR by an Elite
+ * self-critique that authorizes auto-submit. Anything else refuses:
+ * a wait-decision critique refuses as `"awaiting-review"`, a draft
+ * with no critique at all (legacy) refuses as `"gate"` — the
+ * approval-gate flag no longer bypasses the Elite bar for either
+ * case; it only controls the gate-off warning on sends that are
+ * authorized.
+ */
+export type SendAuthorization =
+  | {
+      allowed: true;
+      label: "allowed:elite-auto-submit" | "allowed:human-approved";
+    }
+  | { allowed: false; reason: "awaiting-review" | "gate" };
+
+export function authorizeSend(args: {
+  approval: Approval | undefined;
+  critique: SelfCritique | undefined;
+  approvalGate: boolean;
+}): SendAuthorization {
+  if (allowsEliteAutoSubmit(args.critique)) {
+    return { allowed: true, label: "allowed:elite-auto-submit" };
+  }
+  if (args.approval !== undefined) {
+    return { allowed: true, label: "allowed:human-approved" };
+  }
+  if (args.critique !== undefined) {
+    return { allowed: false, reason: "awaiting-review" };
+  }
+  return { allowed: false, reason: "gate" };
+}
 
 export interface SubmitDraftDeps {
   /** Memory store: drafts, approvals, submissions, rewards, refusals. */
@@ -70,9 +109,11 @@ export interface SubmitDraftDeps {
   /** Model id used to draft the evidence, sent with the request. */
   model: string;
   /**
-   * Human approval gate (ADR 0004, config `VGEN19_APPROVAL_GATE`).
-   * Default true: fail closed. When on, the draft must carry an
-   * approval record; when off, submissions proceed with a warning.
+   * Human approval gate (ADR 0004 as amended by ADR 0005, config
+   * `VGEN19_APPROVAL_GATE`). Default true: fail closed. The flag no
+   * longer authorizes anything by itself: it only controls the
+   * gate-off warning on sends that are authorized another way (an
+   * Elite auto-submit or a human approval).
    */
   approvalGate?: boolean;
   /**
@@ -192,19 +233,40 @@ export async function submitDraft(
     );
   }
 
-  // The approval gate (ADR 0004): when enabled, the draft must carry
-  // a human approval record. Fail closed: no record, no submission.
-  if (approvalGate) {
-    const approval = await deps.store.loadApproval(draft.id);
-    if (approval === undefined) {
+  // The Elite gate (ADR 0005, amending ADR 0004): an autonomous send
+  // needs a human approval record OR an Elite self-critique that
+  // authorizes auto-submit. The approval-gate flag no longer
+  // bypasses the edge bar: a wait-decision or legacy draft refuses
+  // with the flag on or off. Fail closed: no authorization, no
+  // submission. The authorization itself comes from the one shared
+  // `authorizeSend` rule; only the refusal prose lives here.
+  const approval = await deps.store.loadApproval(draft.id);
+  const auth = authorizeSend({
+    approval,
+    approvalGate,
+    critique: draft.selfCritique,
+  });
+  if (!auth.allowed) {
+    const critique = draft.selfCritique;
+    if (auth.reason === "awaiting-review" && critique !== undefined) {
       await refuse(
-        "gate",
-        `Draft ${draft.id} cannot be submitted: the approval gate is on ` +
-          `and no human approval exists for it. ` +
+        "awaiting-review",
+        `Draft ${draft.id} cannot be submitted: its Elite ` +
+          `self-critique does not authorize an autonomous send ` +
+          `(decision "${critique.decision}", edge ` +
+          `confidence ${critique.edgeConfidence}%). ` +
           `Run \`vgen19 approve ${draft.id}\` first.`,
       );
     }
-  } else {
+    await refuse(
+      "gate",
+      `Draft ${draft.id} cannot be submitted: no human approval ` +
+        `exists for it, and the draft carries no Elite ` +
+        `self-critique authorizing an autonomous send. ` +
+        `Run \`vgen19 approve ${draft.id}\` first.`,
+    );
+  }
+  if (approval === undefined && !approvalGate) {
     warn(
       `Warning: the approval gate is OFF; submitting draft ${draft.id} ` +
         `without human approval.`,

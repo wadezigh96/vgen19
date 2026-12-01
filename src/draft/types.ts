@@ -17,6 +17,7 @@ import type {
 } from "../llm/types.js";
 
 export { DEFAULT_REVIEW_PASS_THRESHOLD } from "../policy/limits.js";
+export { ELITE_AUTO_SUBMIT_MIN_CONFIDENCE } from "../policy/limits.js";
 
 /** One source link cited by a draft. */
 export interface DraftLink {
@@ -64,6 +65,37 @@ export interface ReviewScore {
   reviewedAt: string;
 }
 
+/** The self-critique's verdict: send autonomously, or hold for a human. */
+export type SelfCritiqueDecision = "auto-submit" | "wait-for-review";
+
+/**
+ * The Elite self-critique (ADR 0005) for one draft: the structured
+ * judgment behind the submit decision. The `decision` is DERIVED by
+ * code from the four inputs (edge clear, source primary, no fatal
+ * weakness, confidence at least 80), never copied from a model's own
+ * verdict, so a model cannot smuggle an auto-submit past the bar.
+ */
+export interface SelfCritique {
+  /** What is strong about this evidence. */
+  strengths: string[];
+  /** What is weak about this evidence, including every doubt. */
+  weaknesses: string[];
+  /** True when the evidence is something the forecaster does not know or has not priced in. */
+  edgeClear: boolean;
+  /** True when the cited sources are primary data or highly credible originals. */
+  primarySource: boolean;
+  /** True when any weakness would kill the evidence (duplicate, misdated, unsourced, direction-only). */
+  fatalWeakness: boolean;
+  /** Confidence 0-100 that the evidence can MOVE the forecaster, not merely point the right way. */
+  edgeConfidence: number;
+  /** Short reason for the decision, for the report. */
+  reason: string;
+  /** Derived decision: auto-submit only when all four conditions hold. */
+  decision: SelfCritiqueDecision;
+  /** ISO timestamp when the critique ran. */
+  critiquedAt: string;
+}
+
 /**
  * An evidence draft: a short note plus links, in the exact shape the
  * Delphi API accepts (spec story 7). `files` is empty for now: file
@@ -86,6 +118,13 @@ export interface EvidenceDraft {
   status: DraftStatus;
   /** Self-review score, once the draft has been reviewed. */
   score?: ReviewScore;
+  /**
+   * Elite self-critique (ADR 0005), once the draft has been
+   * critiqued. Absent on drafts created before the Elite gate and on
+   * drafts that never passed review: both fail closed and need human
+   * approval.
+   */
+  selfCritique?: SelfCritique;
   /**
    * Gate 3's second-provider review score, when a second reviewer
    * ran. The primary score stays authoritative for the report; this

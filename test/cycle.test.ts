@@ -64,6 +64,17 @@ function replyForCallKind(messages: Array<{ content: string; role: string }>): s
       sourced: { rationale: "Judge: cited.", score: 1 },
     });
   }
+  if (system.includes("Elite self-critique")) {
+    return JSON.stringify({
+      edgeClear: true,
+      edgeConfidence: 90,
+      fatalWeakness: false,
+      primarySource: true,
+      reason: "Critic: primary local data the forecaster has not seen.",
+      strengths: ["Critic: primary local source."],
+      weaknesses: ["Critic: one source only."],
+    });
+  }
   throw new Error(`Unexpected model call in cycle test: ${system.slice(0, 80)}`);
 }
 
@@ -95,10 +106,15 @@ interface CycleHarness {
 async function makeHarness(options: {
   adapter?: StubDelphiAdapter;
   budget?: number;
+  replyFor?: (
+    messages: Array<{ content: string; role: string }>,
+  ) => string;
 } = {}): Promise<CycleHarness> {
   const dataDir = await makeTempDir();
   const store = new MemoryStore(dataDir);
-  const fakeModel = new FakeModelProvider({ replyFor: replyForCallKind });
+  const fakeModel = new FakeModelProvider({
+    replyFor: options.replyFor ?? replyForCallKind,
+  });
   const fakeSearch = new FakeSearchProvider({
     results: [
       {
@@ -202,11 +218,11 @@ describe("runCycle", () => {
     expect(summary.errors).toHaveLength(0);
     expect(summary.budgetExhausted).toBe(false);
 
-    // Cost tracking matches the fakes' recorded calls: 3 model calls
-    // (extract, draft, judge) and 3 searches per market, 4 markets.
-    // The fake search reports 1 credit per search, so the cycle's
-    // cost record reports 12 credits, not 0.
-    expect(summary.cost.modelCalls).toBe(12);
+    // Cost tracking matches the fakes' recorded calls: 4 model calls
+    // (extract, draft, judge, Elite self-critique) and 3 searches per
+    // market, 4 markets. The fake search reports 1 credit per search,
+    // so the cycle's cost record reports 12 credits, not 0.
+    expect(summary.cost.modelCalls).toBe(16);
     expect(summary.cost.modelCalls).toBe(harness.fakeModel.calls.length);
     expect(summary.cost.searchCalls).toBe(12);
     expect(summary.cost.searchCalls).toBe(harness.fakeSearch.queries.length);
@@ -227,7 +243,7 @@ describe("runCycle", () => {
     const costRecord = JSON.parse(
       await readFile(summary.costPath, "utf-8"),
     ) as { modelCalls: number; searchCalls: number };
-    expect(costRecord.modelCalls).toBe(12);
+    expect(costRecord.modelCalls).toBe(16);
     expect(costRecord.searchCalls).toBe(12);
 
     const trace = await readTrace(harness.dataDir, "cycle-1");
@@ -290,26 +306,87 @@ describe("runCycle", () => {
     ).toHaveLength(2);
   });
 
-  it("records gate refusals when the approval gate is on and no approval exists", async () => {
-    const harness = await makeHarness({});
+  it("holds wait-decision drafts for review when the gate is on and no approval exists", async () => {
+    const harness = await makeHarness({
+      replyFor: (messages) => {
+        const system =
+          messages.find((message) => message.role === "system")?.content ??
+          "";
+        if (system.includes("Elite self-critique")) {
+          return JSON.stringify({
+            edgeClear: false,
+            edgeConfidence: 60,
+            fatalWeakness: false,
+            primarySource: false,
+            reason:
+              "Critic: public news the forecaster already reads; no edge.",
+            strengths: [],
+            weaknesses: ["Critic: no edge."],
+          });
+        }
+        return replyForCallKind(messages);
+      },
+    });
 
     const summary = await runCycle(
       cycleDeps(harness, { approvalGate: true }),
     );
 
     expect(summary.submissions).toHaveLength(0);
-    expect(summary.refusals).toHaveLength(4);
-    expect(
-      summary.refusals.every((refusal) => refusal.reason === "gate"),
-    ).toBe(true);
+    // A wait-decision draft is never attempted, so no refusal is
+    // recorded: the hold shows in the drafts list, not in refusals.
+    expect(summary.refusals).toHaveLength(0);
     expect(summary.drafts).toHaveLength(4);
+    expect(
+      summary.drafts.every(
+        (draft) => draft.selfCritiqueDecision === "wait-for-review",
+      ),
+    ).toBe(true);
+    expect(
+      summary.drafts.every((draft) => draft.edgeConfidence === 60),
+    ).toBe(true);
     const drafts = await harness.store.loadDrafts();
     expect(drafts.every((draft) => draft.status === "approved")).toBe(true);
 
     const trace = await readTrace(harness.dataDir, "cycle-1");
     const steps = trace.map((entry) => entry.step);
-    expect(steps.filter((step) => step === "refusal")).toHaveLength(4);
+    expect(steps).not.toContain("refusal");
     expect(steps).not.toContain("receipt");
+    expect(steps).not.toContain("approval-decision");
+  });
+
+  it("submits Elite auto-submit drafts with the gate on and no human approval, and audits each one", async () => {
+    const harness = await makeHarness({});
+
+    const summary = await runCycle(
+      cycleDeps(harness, { approvalGate: true }),
+    );
+
+    expect(summary.submissions).toHaveLength(4);
+    expect(summary.refusals).toHaveLength(0);
+    expect(summary.drafts).toHaveLength(4);
+    expect(
+      summary.drafts.every(
+        (draft) => draft.selfCritiqueDecision === "auto-submit",
+      ),
+    ).toBe(true);
+    expect(
+      summary.drafts.every((draft) => draft.edgeConfidence === 90),
+    ).toBe(true);
+    expect(
+      summary.drafts.every((draft) =>
+        draft.selfCritiqueReason?.includes("primary local data"),
+      ),
+    ).toBe(true);
+
+    const trace = await readTrace(harness.dataDir, "cycle-1");
+    const decisions = trace
+      .filter((entry) => entry.step === "approval-decision")
+      .map((entry) => (entry.detail as { decision: string }).decision);
+    expect(decisions).toHaveLength(4);
+    expect(
+      decisions.every((decision) => decision === "allowed:elite-auto-submit"),
+    ).toBe(true);
   });
 
   it("submits an approved draft from a previous cycle once the gate allows it", async () => {
@@ -353,6 +430,66 @@ describe("runCycle", () => {
     expect(summary.drafts).toHaveLength(0);
     const saved = await harness.store.loadDraft("draft-old");
     expect(saved?.status).toBe("submitted");
+  });
+
+  it("refuses a leftover wait-decision draft on resume, and the trace labels it refused, never allowed", async () => {
+    const harness = await makeHarness({});
+    const marketId = OPEN_MARKET_IDS[0]!;
+    await harness.store.addKnownFacts(marketId, [
+      {
+        claim: CLAIM,
+        date: "2025-03-11",
+        normalizedClaim: CLAIM.toLowerCase(),
+        recordedAt: "2026-11-20T09:00:00.000Z",
+        sourceUrl: ELECTION_URL,
+      },
+    ]);
+    await harness.store.saveDraft({
+      createdAt: "2026-11-20T09:00:00.000Z",
+      files: [],
+      id: "draft-old",
+      links: [{ title: "Zanara election announced", url: ELECTION_URL }],
+      marketId,
+      note: "The Zanara Election Commission announced a general election for 31 December 2026 (2025-03-11).",
+      selfCritique: {
+        critiquedAt: "2026-11-20T09:30:00.000Z",
+        decision: "wait-for-review",
+        edgeClear: false,
+        edgeConfidence: 60,
+        fatalWeakness: false,
+        primarySource: false,
+        reason: "Public news the forecaster already reads; no edge.",
+        strengths: [],
+        weaknesses: ["No edge."],
+      },
+      status: "approved",
+    });
+
+    const summary = await runCycle(
+      cycleDeps(harness, {
+        approvalGate: true,
+        maxMarketsPerCycle: 1,
+      }),
+    );
+
+    // The old wait draft never went out; no new draft was made,
+    // because the research found no findings beyond the known facts.
+    expect(summary.submissions).toHaveLength(0);
+    expect(summary.refusals).toHaveLength(1);
+    expect(summary.refusals[0]!.reason).toBe("awaiting-review");
+    expect(summary.drafts).toHaveLength(0);
+    const saved = await harness.store.loadDraft("draft-old");
+    expect(saved?.status).toBe("approved");
+
+    const trace = await readTrace(harness.dataDir, "cycle-1");
+    const decisions = trace
+      .filter((entry) => entry.step === "approval-decision")
+      .map((entry) => (entry.detail as { decision: string }).decision);
+    expect(decisions).toEqual(["refused:awaiting-review"]);
+    expect(trace.map((entry) => entry.step)).not.toContain(
+      "submission-attempt",
+    );
+    expect(trace.map((entry) => entry.step)).not.toContain("receipt");
   });
 
   it("re-running a cycle never resubmits evidence", async () => {
@@ -451,9 +588,10 @@ describe("runCycle", () => {
   });
 
   it("stops drafting when the model-call budget is exhausted and does not throw", async () => {
-    // Budget 3: exactly one market (extract, draft, judge), then the
-    // proactive check stops the cycle before the next market.
-    const harness = await makeHarness({ budget: 3 });
+    // Budget 4: exactly one market (extract, draft, judge, Elite
+    // self-critique), then the proactive check stops the cycle
+    // before the next market.
+    const harness = await makeHarness({ budget: 4 });
 
     const summary = await runCycle(cycleDeps(harness));
 

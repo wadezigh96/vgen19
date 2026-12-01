@@ -104,6 +104,41 @@ describe("formatCycleReport", () => {
     expect(report).toContain("9");
   });
 
+  it("shows each draft's Elite self-critique decision and confidence", () => {
+    const report = formatCycleReport(
+      makeSummary({
+        drafts: [
+          {
+            draftId: "draft-1",
+            edgeConfidence: 90,
+            marketId: "market-1",
+            reviewPassed: true,
+            reviewScore: 1,
+            selfCritiqueDecision: "auto-submit",
+            selfCritiqueReason:
+              "Primary local data the forecaster has not seen.",
+          },
+          {
+            draftId: "draft-2",
+            edgeConfidence: 60,
+            marketId: "market-2",
+            reviewPassed: true,
+            reviewScore: 0.9,
+            selfCritiqueDecision: "wait-for-review",
+          },
+        ],
+      }),
+    );
+
+    expect(report).toContain("draft-1");
+    expect(report).toContain("auto-submit");
+    expect(report).toContain("90");
+    expect(report).toContain("Primary local data the forecaster has not seen.");
+    expect(report).toContain("draft-2");
+    expect(report).toContain("menunggu review user");
+    expect(report).toContain("60");
+  });
+
   it("says when the cycle was a dry run and when the budget ran out", () => {
     const report = formatCycleReport(
       makeSummary({ budgetExhausted: true, dryRun: true }),

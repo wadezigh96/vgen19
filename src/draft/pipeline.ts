@@ -27,7 +27,15 @@ import type { ReadPageFn } from "../research/index.js";
 import type { SearchProvider } from "../search/types.js";
 import { draftEvidence } from "./drafter.js";
 import { reviewDraft } from "./review.js";
-import type { DraftModel, EvidenceDraft } from "./types.js";
+import {
+  allowsEliteAutoSubmit,
+  runSelfCritique,
+} from "./self-critique.js";
+import type {
+  DraftModel,
+  EvidenceDraft,
+  SelfCritique,
+} from "./types.js";
 import { errorMessage } from "../util.js";
 
 /** Sends one approved draft to Delphi. Ticket 06 provides the real one. */
@@ -205,12 +213,39 @@ export async function runDraftPipeline(
   }
 
   draft.status = finalPassed ? "approved" : "rejected";
+
+  // Gate 4 (Elite self-critique, ADR 0005): only drafts that passed
+  // Gates 1-3 get critiqued — a rejected draft never spends the
+  // call. The critique attaches to the draft and is saved with it,
+  // so the cycle report and the submitter can both audit the
+  // decision. A critique failure holds the draft for human review
+  // (the critique module returns a wait record instead of throwing,
+  // except for budget exhaustion, which still propagates).
+  let selfCritique: SelfCritique | undefined;
+  if (finalPassed) {
+    selfCritique = await runSelfCritique(draft, notes, deps.model, deps.store, {
+      knownFacts: knownBefore,
+      now: deps.now,
+    });
+    draft.selfCritique = selfCritique;
+  }
+
   await deps.store.saveDraft(draft);
 
-  // The submit gate: only an approved draft, only outside dry-run
-  // mode, only when a submitter was injected. Every other path keeps
-  // the draft in memory and never sends it.
-  if (!dryRun && deps.submit !== undefined && finalPassed) {
+  // The submit gate: only an approved draft whose Elite self-critique
+  // authorizes an auto-submit, only outside dry-run mode, only when
+  // a submitter was injected. A wait decision never reaches the
+  // submitter at all; the submitter itself re-checks the decision
+  // as the last gate before anything leaves the agent, so the resume
+  // path and the manual submit command enforce the same rule. The
+  // check uses the same predicate as the submitter, so the two
+  // spellings of the authorization cannot drift.
+  if (
+    !dryRun &&
+    deps.submit !== undefined &&
+    finalPassed &&
+    allowsEliteAutoSubmit(selfCritique)
+  ) {
     await deps.submit(draft);
     draft.status = "submitted";
     await deps.store.saveDraft(draft);

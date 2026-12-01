@@ -26,8 +26,10 @@ export {
   type RecordSettlementRewardOptions,
 } from "./rewards.js";
 export {
+  authorizeSend,
   createDraftSubmitter,
   submitDraft,
+  type SendAuthorization,
   type SubmitDraftDeps,
   type SubmitDraftResult,
 } from "./submitter.js";

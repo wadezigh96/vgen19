@@ -108,7 +108,8 @@ export function createSubmitCommand(
           "Usage: vgen19 submit <draft-id> [--cycle <id>]\n" +
             "The draft must be approved (self-review pass) and, while the " +
             "approval gate is on, human-approved: " +
-            "run `vgen19 approve <draft-id>` first.\n",
+            "run `vgen19 approve <draft-id>` first. A draft whose Elite " +
+            "self-critique authorizes auto-submit needs no prior approval.\n",
         );
         return 1;
       }

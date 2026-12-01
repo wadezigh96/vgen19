@@ -7,6 +7,7 @@
 export {
   DEFAULT_REVIEW_PASS_THRESHOLD,
   DraftValidationError,
+  ELITE_AUTO_SUBMIT_MIN_CONFIDENCE,
   MAX_DRAFT_FILES,
   MAX_DRAFT_LINKS,
   MAX_DRAFT_NOTE_CHARS,
@@ -18,7 +19,16 @@ export {
   type EvidenceDraft,
   type ReviewScore,
   type RubricDimension,
+  type SelfCritique,
+  type SelfCritiqueDecision,
 } from "./types.js";
+export {
+  allowsEliteAutoSubmit,
+  deriveSelfCritiqueDecision,
+  runSelfCritique,
+  type RunSelfCritiqueOptions,
+  type SelfCritiqueInputs,
+} from "./self-critique.js";
 export { draftEvidence, type DraftEvidenceOptions } from "./drafter.js";
 export {
   runDraftPipeline,

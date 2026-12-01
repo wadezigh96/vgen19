@@ -13,6 +13,7 @@ import { approveDraft } from "../src/submit/approvals.js";
 import { parseSubmissionReceipt, ReceiptParseError } from "../src/submit/receipt.js";
 import { recordSettlementReward } from "../src/submit/rewards.js";
 import {
+  authorizeSend,
   createDraftSubmitter,
   submitDraft,
   type SubmitDraftDeps,
@@ -75,6 +76,34 @@ function makeDraft(overrides: Partial<EvidenceDraft> = {}): EvidenceDraft {
     marketId: MARKET_A,
     note: "Zanara set its general election for 15 December 2026.",
     status: "approved",
+    ...overrides,
+  };
+}
+
+/** An Elite self-critique authorizing auto-submit (all four conditions hold). */
+function autoSubmitCritique(): EvidenceDraft["selfCritique"] {
+  return {
+    critiquedAt: "2026-11-20T15:30:00.000Z",
+    decision: "auto-submit",
+    edgeClear: true,
+    edgeConfidence: 90,
+    fatalWeakness: false,
+    primarySource: true,
+    reason: "Primary local data the forecaster has not seen.",
+    strengths: ["Primary local source."],
+    weaknesses: ["One source only."],
+  };
+}
+
+/** An Elite self-critique waiting for human review. */
+function waitCritique(
+  overrides: Partial<NonNullable<EvidenceDraft["selfCritique"]>> = {},
+): EvidenceDraft["selfCritique"] {
+  return {
+    ...autoSubmitCritique()!,
+    decision: "wait-for-review",
+    edgeConfidence: 60,
+    reason: "Public news the forecaster already reads; no edge.",
     ...overrides,
   };
 }
@@ -698,7 +727,7 @@ describe("submitDraft refusals", () => {
 
     expect(error).toBeInstanceOf(SubmissionRefusedError);
     expect((error as SubmissionRefusedError).reason).toBe("gate");
-    expect((error as Error).message).toContain("approval gate is on");
+    expect((error as Error).message).toContain("no Elite self-critique");
     expect(adapter.calls).toHaveLength(0);
     const refusals = await store.loadRefusals();
     expect(refusals).toHaveLength(1);
@@ -718,10 +747,64 @@ describe("submitDraft refusals", () => {
     expect(adapter.calls).toHaveLength(1);
   });
 
-  it("sends without approval when the gate is off, with a warning", async () => {
+  it("refuses a legacy draft without approval even when the gate is off", async () => {
+    // ADR 0005: the approval-gate flag no longer bypasses the Elite
+    // bar; it only controls the gate-off warning. A draft with no
+    // self-critique at all cannot satisfy the four conditions, so it
+    // fails closed and needs human approval, flag on or off.
     const store = await makeStore();
     const adapter = new RecordingDelphiAdapter();
     const draft = makeDraft();
+    await store.saveDraft(draft);
+
+    const error = await submitDraft(
+      draft,
+      makeDeps(store, adapter, { approvalGate: false }),
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SubmissionRefusedError);
+    expect((error as SubmissionRefusedError).reason).toBe("gate");
+    expect(adapter.calls).toHaveLength(0);
+    expect(await store.loadSubmissions()).toEqual([]);
+  });
+
+  it("refuses a wait-decision draft without approval even when the gate is off", async () => {
+    // A wait-decision critique is an explicit "do not send on your
+    // own" signal: the gate-off flag does not override it.
+    const store = await makeStore();
+    const adapter = new RecordingDelphiAdapter();
+    const draft = makeDraft({ selfCritique: waitCritique() });
+    await store.saveDraft(draft);
+
+    const error = await submitDraft(
+      draft,
+      makeDeps(store, adapter, { approvalGate: false }),
+    ).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SubmissionRefusedError);
+    expect((error as SubmissionRefusedError).reason).toBe(
+      "awaiting-review",
+    );
+    expect(adapter.calls).toHaveLength(0);
+    expect(await store.loadSubmissions()).toEqual([]);
+  });
+
+  it("sends an auto-submit draft without human approval when the gate is on", async () => {
+    const store = await makeStore();
+    const adapter = new RecordingDelphiAdapter();
+    const draft = makeDraft({ selfCritique: autoSubmitCritique() });
+    await store.saveDraft(draft);
+
+    await submitDraft(draft, makeDeps(store, adapter, { approvalGate: true }));
+
+    expect(adapter.calls).toHaveLength(1);
+    expect(await store.loadSubmissions()).toHaveLength(1);
+  });
+
+  it("sends an auto-submit draft without human approval when the gate is off, with a warning", async () => {
+    const store = await makeStore();
+    const adapter = new RecordingDelphiAdapter();
+    const draft = makeDraft({ selfCritique: autoSubmitCritique() });
     await store.saveDraft(draft);
     const warnings: string[] = [];
 
@@ -736,6 +819,122 @@ describe("submitDraft refusals", () => {
     expect(adapter.calls).toHaveLength(1);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("approval gate is OFF");
+  });
+
+  it("refuses a wait-decision draft without human approval, naming the confidence", async () => {
+    const store = await makeStore();
+    const adapter = new RecordingDelphiAdapter();
+    const draft = makeDraft({ selfCritique: waitCritique() });
+    await store.saveDraft(draft);
+
+    const error = await submitDraft(draft, makeDeps(store, adapter)).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(SubmissionRefusedError);
+    expect((error as SubmissionRefusedError).reason).toBe(
+      "awaiting-review",
+    );
+    expect((error as Error).message).toContain("60");
+    expect(adapter.calls).toHaveLength(0);
+    const refusals = await store.loadRefusals();
+    expect(refusals).toHaveLength(1);
+    expect(refusals[0]!.reason).toBe("awaiting-review");
+    expect(await store.loadSubmissions()).toEqual([]);
+  });
+
+  it("sends a wait-decision draft once a human approves it", async () => {
+    const store = await makeStore();
+    const adapter = new RecordingDelphiAdapter();
+    const draft = makeDraft({ selfCritique: waitCritique() });
+    await store.saveDraft(draft);
+    await approveInStore(store, draft.id);
+
+    await submitDraft(draft, makeDeps(store, adapter, { approvalGate: true }));
+
+    expect(adapter.calls).toHaveLength(1);
+  });
+
+  describe("authorizeSend", () => {
+    const approval = {
+      approvedAt: "2026-11-20T15:30:00.000Z",
+      approvedBy: "human" as const,
+      draftId: "draft-1",
+    };
+
+    it("authorizes an auto-submit critique with no human approval", () => {
+      expect(
+        authorizeSend({
+          approval: undefined,
+          approvalGate: true,
+          critique: autoSubmitCritique(),
+        }),
+      ).toEqual({ allowed: true, label: "allowed:elite-auto-submit" });
+    });
+
+    it("authorizes a human-approved draft even with a wait critique", () => {
+      expect(
+        authorizeSend({
+          approval,
+          approvalGate: true,
+          critique: waitCritique(),
+        }),
+      ).toEqual({ allowed: true, label: "allowed:human-approved" });
+    });
+
+    it("refuses a wait-decision draft without approval", () => {
+      expect(
+        authorizeSend({
+          approval: undefined,
+          approvalGate: true,
+          critique: waitCritique(),
+        }),
+      ).toEqual({ allowed: false, reason: "awaiting-review" });
+    });
+
+    it("refuses a legacy draft without approval, gate on or off", () => {
+      for (const approvalGate of [true, false]) {
+        expect(
+          authorizeSend({
+            approval: undefined,
+            approvalGate,
+            critique: undefined,
+          }),
+        ).toEqual({ allowed: false, reason: "gate" });
+      }
+    });
+
+    it("never authorizes a tampered auto-submit decision below the bar", () => {
+      expect(
+        authorizeSend({
+          approval: undefined,
+          approvalGate: true,
+          critique: waitCritique({
+            decision: "auto-submit",
+            edgeConfidence: 60,
+          }),
+        }),
+      ).toEqual({ allowed: false, reason: "awaiting-review" });
+    });
+  });
+
+  it("refuses a tampered record: auto-submit decision with confidence below 80", async () => {
+    const store = await makeStore();
+    const adapter = new RecordingDelphiAdapter();
+    const draft = makeDraft({
+      selfCritique: { ...autoSubmitCritique()!, edgeConfidence: 50 },
+    });
+    await store.saveDraft(draft);
+
+    const error = await submitDraft(draft, makeDeps(store, adapter)).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(SubmissionRefusedError);
+    expect((error as SubmissionRefusedError).reason).toBe(
+      "awaiting-review",
+    );
+    expect(adapter.calls).toHaveLength(0);
   });
 
   it("fails closed: the gate defaults to on", async () => {

@@ -74,6 +74,19 @@ function judgeReply(score: number): string {
   });
 }
 
+function critiqueReply(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    edgeClear: true,
+    edgeConfidence: 90,
+    fatalWeakness: false,
+    primarySource: true,
+    reason: "Critic: primary local data the forecaster has not seen.",
+    strengths: ["Critic: primary local source."],
+    weaknesses: ["Critic: one source only."],
+    ...overrides,
+  });
+}
+
 function notesWithFindings(): ResearchNotes {
   return {
     compacted: false,
@@ -145,7 +158,7 @@ describe("CLI draft command", () => {
     await store.saveResearchNotes(notesWithFindings());
     const { chunks, output } = captureOutput();
     const command = createDraftCommand({
-      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1)]),
+      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1), critiqueReply()]),
     });
 
     const exitCode = await command.run([MARKET.id], output);
@@ -158,6 +171,9 @@ describe("CLI draft command", () => {
     expect(chunks.out).toContain("noInventedFacts");
     expect(chunks.out).toContain("APPROVED");
     expect(chunks.out).toContain("PASS");
+    expect(chunks.out).toContain("Self-critique");
+    expect(chunks.out).toContain("AUTO-SUBMIT");
+    expect(chunks.out).toContain("90");
 
     const saved = await store.loadDraft("draft-1");
     expect(saved?.status).toBe("approved");
@@ -173,6 +189,7 @@ describe("CLI draft command", () => {
         extractionReply(),
         draftReply(),
         judgeReply(1),
+        critiqueReply(),
       ]),
     });
 
@@ -231,7 +248,7 @@ describe("CLI draft command", () => {
     await store.saveResearchNotes(notesWithFindings());
     const { chunks, output } = captureOutput();
     const command = createDraftCommand({
-      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1)]),
+      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1), critiqueReply()]),
     });
 
     const exitCode = await command.run([MARKET.id, "--json"], output);
@@ -242,6 +259,8 @@ describe("CLI draft command", () => {
     expect(parsed.marketId).toBe(MARKET.id);
     expect(parsed.status).toBe("approved");
     expect(parsed.score?.passed).toBe(true);
+    expect(parsed.selfCritique?.decision).toBe("auto-submit");
+    expect(parsed.selfCritique?.edgeConfidence).toBe(90);
   });
 
   it("accepts --dry-run and says the draft will not be submitted", async () => {
@@ -250,7 +269,7 @@ describe("CLI draft command", () => {
     await store.saveResearchNotes(notesWithFindings());
     const { chunks, output } = captureOutput();
     const command = createDraftCommand({
-      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1)]),
+      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1), critiqueReply()]),
     });
 
     const exitCode = await command.run([MARKET.id, "--dry-run"], output);
@@ -266,7 +285,7 @@ describe("CLI draft command", () => {
     const dataDir = await storedMarketDir();
     const { chunks, output } = captureOutput();
     const command = createDraftCommand({
-      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1)]),
+      pipelineDeps: fakeDeps(dataDir, [draftReply(), judgeReply(1), critiqueReply()]),
     });
 
     const exitCode = await command.run(

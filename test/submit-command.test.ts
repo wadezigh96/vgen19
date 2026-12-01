@@ -63,6 +63,20 @@ function makeDraft(overrides: Partial<EvidenceDraft> = {}): EvidenceDraft {
   };
 }
 
+function autoSubmitCritique(): EvidenceDraft["selfCritique"] {
+  return {
+    critiquedAt: "2026-11-20T15:30:00.000Z",
+    decision: "auto-submit",
+    edgeClear: true,
+    edgeConfidence: 90,
+    fatalWeakness: false,
+    primarySource: true,
+    reason: "Primary local data the forecaster has not seen.",
+    strengths: ["Primary local source."],
+    weaknesses: ["One source only."],
+  };
+}
+
 function makeConfig(env: Record<string, string> = {}): Vgen19Config {
   return loadConfig(env);
 }
@@ -250,7 +264,7 @@ describe("submit command", () => {
     const exitCode = await command.run(["draft-1"], output);
 
     expect(exitCode).not.toBe(0);
-    expect(chunks.err).toContain("approval gate is on");
+    expect(chunks.err).toContain("no Elite self-critique");
     expect(chunks.err).toContain("vgen19 approve draft-1");
     expect(await store.loadSubmissions()).toEqual([]);
   });
@@ -339,7 +353,11 @@ describe("submit command", () => {
 
   it("warns on stderr when the gate is disabled", async () => {
     const store = await makeStore();
-    await store.saveDraft(makeDraft());
+    // ADR 0005: only an auto-submit draft may go out without human
+    // approval, so the gate-off warning is exercised with one.
+    await store.saveDraft(
+      makeDraft({ selfCritique: autoSubmitCritique() }),
+    );
     const { chunks, output } = captureOutput();
     const command = createSubmitCommand({
       adapter: new StubDelphiAdapter(),
@@ -352,6 +370,25 @@ describe("submit command", () => {
 
     expect(exitCode).toBe(0);
     expect(chunks.err).toContain("approval gate is OFF");
+  });
+
+  it("refuses a legacy draft without approval even when the gate is disabled", async () => {
+    const store = await makeStore();
+    await store.saveDraft(makeDraft());
+    const { chunks, output } = captureOutput();
+    const command = createSubmitCommand({
+      adapter: new StubDelphiAdapter(),
+      config: makeConfig({ VGEN19_APPROVAL_GATE: "false" }),
+      now: () => FIXED_NOW,
+      store,
+    });
+
+    const exitCode = await command.run(["draft-1"], output);
+
+    expect(exitCode).not.toBe(0);
+    expect(chunks.err).toContain("no Elite self-critique");
+    expect(chunks.err).toContain("vgen19 approve draft-1");
+    expect((await store.loadSubmissions())).toHaveLength(0);
   });
 
   it("registers the submit command with its name and description", () => {

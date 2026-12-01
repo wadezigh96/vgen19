@@ -45,6 +45,17 @@ export const DEFAULT_MAX_MARKETS_PER_CYCLE = 5;
 export const DEFAULT_REVIEW_PASS_THRESHOLD = 0.7;
 
 /**
+ * Elite self-critique bar (ADR 0005): a draft may be submitted
+ * autonomously only when its self-critique reports at least 80%
+ * confidence that the evidence can MOVE the forecaster, with a clear
+ * edge, a primary source, and no fatal weakness. Below 80 the draft
+ * waits for human review. Direction alone is worth 0: 9 accepted
+ * submissions scored $0 judgment, so the bar is about movement,
+ * never about merely pointing the right way.
+ */
+export const ELITE_AUTO_SUBMIT_MIN_CONFIDENCE = 80;
+
+/**
  * Default per-cycle time budget in minutes, used when
  * `VGEN19_CYCLE_TIME_BUDGET_MINUTES` is unset. The runner stops
  * picking new markets once the deadline passes and finishes

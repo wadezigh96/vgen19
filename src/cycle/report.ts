@@ -22,6 +22,7 @@ import type {
   ReceiptVerdict,
   RefusalReason,
 } from "../submit/types.js";
+import type { SelfCritiqueDecision } from "../draft/types.js";
 import {
   assertValidCycleId,
   formatUsdc,
@@ -38,6 +39,16 @@ export interface CycleDraftInfo {
   reviewScore?: number;
   /** Whether the draft passed self-review. */
   reviewPassed?: boolean;
+  /**
+   * Elite self-critique decision (ADR 0005), when the draft was
+   * critiqued: auto-submit drafts went out on their own, the rest
+   * wait for human review.
+   */
+  selfCritiqueDecision?: SelfCritiqueDecision;
+  /** Edge confidence 0-100 from the self-critique, when critiqued. */
+  edgeConfidence?: number;
+  /** The self-critique's reason, when critiqued (ADR 0005 audit). */
+  selfCritiqueReason?: string;
 }
 
 /** One submission the cycle sent, with its receipt verdict. */
@@ -141,7 +152,20 @@ function formatDraftLine(draft: CycleDraftInfo): string {
           : draft.reviewPassed
             ? " (lolos)"
             : " (ditolak)");
-  return `- ${draft.marketId} — draf ${draft.draftId}, ${score}`;
+  const critique =
+    draft.selfCritiqueDecision === undefined
+      ? ""
+      : `; self-critique: ` +
+        (draft.selfCritiqueDecision === "auto-submit"
+          ? "auto-submit"
+          : "menunggu review user") +
+        (draft.edgeConfidence === undefined
+          ? ""
+          : ` (keyakinan ${draft.edgeConfidence}%)`) +
+        (draft.selfCritiqueReason === undefined
+          ? ""
+          : `: ${draft.selfCritiqueReason}`);
+  return `- ${draft.marketId} — draf ${draft.draftId}, ${score}${critique}`;
 }
 
 /**

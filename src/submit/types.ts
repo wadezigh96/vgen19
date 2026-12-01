@@ -152,6 +152,8 @@ export type RefusalReason =
   | "not-approved"
   /** The approval gate is on and no approval record exists. */
   | "gate"
+  /** The Elite self-critique exists but does not authorize an autonomous send. */
+  | "awaiting-review"
   /** The market already has 3 submissions. */
   | "cap-market"
   /** The cycle already sent its maximum submissions. */

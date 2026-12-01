@@ -60,6 +60,7 @@ import type { ReadPageFn, ResearcherLimits } from "../research/index.js";
 import { SearchError, type SearchProvider } from "../search/types.js";
 import {
   createDraftSubmitter,
+  authorizeSend,
   ReceiptParseError,
   SubmissionRefusedError,
   SubmissionRejectedError,
@@ -359,26 +360,38 @@ export async function runCycle(deps: CycleDeps): Promise<CycleSummary> {
     const submitter: DraftSubmitter = async (
       draft: EvidenceDraft,
     ): Promise<void> => {
-      let decision: string;
-      if (!approvalGate) {
-        decision = "allowed:gate-off";
-      } else {
-        const approval = await deps.store.loadApproval(draft.id);
-        decision =
-          approval !== undefined
-            ? "allowed:human-approved"
-            : "refused:gate";
-      }
-      trace.write("approval-decision", {
-        detail: { decision },
-        draftId: draft.id,
-        marketId: draft.marketId,
+      // One authorization rule, shared with the submitter (ADR 0005):
+      // the trace label and the send decision come from the same
+      // `authorizeSend` call, so the audit trail can never claim
+      // "allowed" for a send the submitter then refuses. A refused
+      // draft is never attempted: the throw below is caught by the
+      // same handler as a submitter refusal, so it lands in the
+      // trace and the summary as a refusal with the same reason.
+      const approval = await deps.store.loadApproval(draft.id);
+      const auth = authorizeSend({
+        approval,
+        approvalGate,
+        critique: draft.selfCritique,
       });
-      trace.write("submission-attempt", {
+      trace.write("approval-decision", {
+        detail: {
+          decision: auth.allowed ? auth.label : `refused:${auth.reason}`,
+        },
         draftId: draft.id,
         marketId: draft.marketId,
       });
       try {
+        // The submitter is the single enforcement point: it re-checks
+        // the same authorization and writes the refusal record when
+        // it refuses, so the summary picks it up. The wrapper only
+        // labels the attempt (from the same rule) and never logs an
+        // attempt for a draft the rule already refused.
+        if (auth.allowed) {
+          trace.write("submission-attempt", {
+            draftId: draft.id,
+            marketId: draft.marketId,
+          });
+        }
         await realSubmitter(draft);
       } catch (error) {
         if (error instanceof SubmissionRefusedError) {
@@ -510,6 +523,16 @@ export async function runCycle(deps: CycleDeps): Promise<CycleSummary> {
               gate3: result.gate3.outcome,
               passed: result.draft.score?.passed,
               reviewScore: result.draft.score?.overall,
+              ...(result.draft.selfCritique !== undefined
+                ? {
+                    edgeConfidence:
+                      result.draft.selfCritique.edgeConfidence,
+                    selfCritiqueDecision:
+                      result.draft.selfCritique.decision,
+                    selfCritiqueReason:
+                      result.draft.selfCritique.reason,
+                  }
+                : {}),
               submitted: result.submitted,
             },
             draftId: result.draft.id,
@@ -557,9 +580,12 @@ export async function runCycle(deps: CycleDeps): Promise<CycleSummary> {
           for (const draft of fresh) {
             drafts.push({
               draftId: draft.id,
+              edgeConfidence: draft.selfCritique?.edgeConfidence,
               marketId: market.id,
               reviewPassed: draft.score?.passed,
               reviewScore: draft.score?.overall,
+              selfCritiqueDecision: draft.selfCritique?.decision,
+              selfCritiqueReason: draft.selfCritique?.reason,
             });
           }
         } catch {

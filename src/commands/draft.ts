@@ -85,6 +85,13 @@ function formatDraft(
         `${draft.secondScore.passed ? "PASS" : "FAIL"}`,
     );
   }
+  if (draft.selfCritique !== undefined) {
+    const critique = draft.selfCritique;
+    lines.push(
+      `Self-critique: ${critique.decision === "auto-submit" ? "AUTO-SUBMIT" : "WAIT FOR REVIEW"} - ` +
+        `edge confidence ${critique.edgeConfidence}% - ${critique.reason}`,
+    );
+  }
   lines.push("", "Note:", draft.note, "", "Links:");
   for (const link of draft.links) {
     lines.push(
