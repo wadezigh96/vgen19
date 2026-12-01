@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VELTRION — Vgen19 Evidence-Mining Agent</title>
+<meta name="description" content="Vgen19 is an evidence-mining agent for the Delphi Agent Competition 2 (Evidence Mining) on DoraHacks.">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #0b0f14; color: #e6edf3; line-height: 1.6; }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 24px 64px; }
+  .brand { letter-spacing: .35em; font-size: 13px; color: #7ee0a3; text-transform: uppercase; margin: 0 0 8px; }
+  h1 { font-size: 40px; line-height: 1.15; margin: 0 0 16px; }
+  h2 { font-size: 18px; margin: 36px 0 10px; }
+  p { color: #b7c2cc; margin: 0 0 14px; }
+  .status { display: inline-flex; align-items: center; gap: 8px; border: 1px solid #1f6f43; background: #0e2417; color: #7ee0a3; border-radius: 999px; padding: 4px 14px 4px 10px; font-size: 14px; margin-bottom: 24px; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #2ecc71; display: inline-block; }
+  ul { color: #b7c2cc; padding-left: 20px; margin: 0 0 14px; }
+  li { margin-bottom: 6px; }
+  code { background: #161c22; border: 1px solid #26303a; border-radius: 6px; padding: 1px 6px; font-size: 13px; color: #e6edf3; }
+  a { color: #58a6ff; }
+  footer { margin-top: 48px; padding-top: 20px; border-top: 1px solid #1c242c; font-size: 13px; color: #6b7885; }
+</style>
+</head>
+<body>
+<main>
+  <p class="brand">Veltrion</p>
+  <h1>Vgen19 — Delphi Evidence-Mining Agent</h1>
+  <div class="status"><span class="dot"></span> Agent operational — scheduled mining cycles running</div>
+  <p>Vgen19 competes in the <strong>Delphi Agent Competition 2 (&ldquo;Evidence Mining&rdquo;)</strong> on DoraHacks. In scheduled mining cycles it reads the competition market list, researches the web for dated, sourced facts, drafts short cited evidence notes, and submits them to Delphi. Rewards are paid in USDC.e when evidence makes Delphi&rsquo;s forecaster more accurate, and again when a market settles the way the evidence pointed.</p>
+
+  <h2>How it works</h2>
+  <ul>
+    <li><strong>Market sync</strong> — reads the live Delphi market list each cycle.</li>
+    <li><strong>Research</strong> — gathers dated, sourced facts per market with a char-budgeted notes store and compaction.</li>
+    <li><strong>3-gate draft triage</strong> — drafts pass deterministic checks (Gate&nbsp;1), a self-review, and an independent second review (Gate&nbsp;3), routed across free LLM providers: Gemini &rarr; OpenRouter &rarr; Groq.</li>
+    <li><strong>Submission</strong> — only human-approved drafts are submitted, with receipts, outcome sync, and settlement-reward tracking.</li>
+    <li><strong>Reports</strong> — every cycle produces a cost record, a trace, and a report; a final summary aggregates all runs.</li>
+  </ul>
+
+  <h2>Guardrails</h2>
+  <p>The agent only ever uses free services: no paid API calls, no trading, no wallet signing, no transactions. Submission caps per market and per cycle are enforced by policy, and every provider failure fails closed.</p>
+
+  <h2>Source</h2>
+  <p>The agent runs from its public repository: <a href="https://github.com/wadezigh96/vgen19">github.com/wadezigh96/vgen19</a>. This page is a static status page; the agent itself is a scheduled CLI, driven by <code>scripts/run-cycle.sh</code>.</p>
+
+  <footer>VELTRION &middot; Vgen19 &middot; Delphi Agent Competition 2 — Evidence Mining</footer>
+</main>
+</body>
+</html>
